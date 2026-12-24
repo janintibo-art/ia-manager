@@ -1,4 +1,4 @@
-"""Onglet Liberté : un petit être numérique qui parle, se souvient, choisit et dort."""
+"""Onglet Liberté : un petit être numérique qui parle, raisonne, se souvient, choisit et dort."""
 import html
 import time
 from datetime import datetime
@@ -11,9 +11,11 @@ from PyQt6.QtWidgets import (
 )
 
 from src.backend import liberte as lib
+from src.backend import liberte_niveaux as niveaux
 from src.backend import local_jobs
 from src.ui import style
 from src.ui.liberte_jardin import LIEUX, Jardin
+from src.ui.liberte_reglages import ReglagesLiberte, go
 from src.ui.workers import CancellableFunctionWorker, DownloadWorker, FunctionWorker
 
 REPIT = 75          # secondes entre deux moments à lui
@@ -22,9 +24,11 @@ SEULS_MAX = 8       # puis il s'endort et libère la carte graphique
 
 class PenseeWorker(CancellableFunctionWorker):
     """Une réflexion de Liberté. Seul, il ne passe jamais devant un autre travail local."""
+    etape = pyqtSignal(str)         # ce qu'il est en train de faire : calculer, fouiller sa mémoire, se relire…
 
     def __init__(self, action, polie=False):
-        super().__init__(lambda should_stop: action(self.arret), queue_label="" if polie else "Liberté")
+        super().__init__(lambda should_stop: action(self.arret, self.etape.emit),
+                         queue_label="" if polie else "Liberté")
         self.polie = polie
         self.jeton = None
 
@@ -56,6 +60,7 @@ class LiberteTab(QWidget):
         self.en_attente = None          # message à envoyer dès que la réflexion en cours s'arrête
         self.telechargement = None
         self.verification = None
+        self.reglages = None
         self.ouvert = False             # réveillé et pas arrêté
         self.repit = REPIT
         self.battements = 0
@@ -91,7 +96,7 @@ class LiberteTab(QWidget):
         self.reveil = QPushButton("Le faire naître")
         self.reveil.setObjectName("Primary")
         self.reveil.clicked.connect(self.reveiller)
-        self.installer = QPushButton("Installer son cerveau (environ 8 Go)")
+        self.installer = QPushButton("Installer son cerveau")
         self.installer.setObjectName("Primary")
         self.installer.clicked.connect(self.installer_cerveau)
         self.annuler = QPushButton("Annuler le téléchargement")
@@ -101,6 +106,10 @@ class LiberteTab(QWidget):
         for bouton in (self.reveil, self.installer, self.annuler, self.verifier_btn):
             bouton.hide()
             rang.addWidget(bouton)
+        reglages = QPushButton("Réglages")
+        reglages.setToolTip("La taille de son cerveau selon ce PC, sa façon de réfléchir, sa mémoire")
+        reglages.clicked.connect(self.ouvrir_reglages)
+        rang.addWidget(reglages)
         rang.addStretch(1)
         a.addLayout(rang)
         a.addStretch(2)
@@ -147,7 +156,10 @@ class LiberteTab(QWidget):
         album = QPushButton("Son album")
         album.setToolTip("Ses photos, ses premiers mots, ses créations et ses rêves")
         album.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "album.html"))))
-        for w in (self.nuit, self.stop, album, ouvrir, self.voir):
+        reglages = QPushButton("Réglages")
+        reglages.setToolTip("La taille de son cerveau selon ce PC, sa façon de réfléchir, sa mémoire, sa bibliothèque")
+        reglages.clicked.connect(self.ouvrir_reglages)
+        for w in (self.nuit, self.stop, album, ouvrir, reglages, self.voir):
             actions.addWidget(w)
         actions.addStretch(1)
         g.addLayout(actions)
@@ -191,27 +203,34 @@ class LiberteTab(QWidget):
         if self.verification is not None:
             return
         self.accueil("Je regarde si son cerveau est prêt…")
-        self.verification = FunctionWorker(lib.etat_cerveau)
+        self.verification = FunctionWorker(lambda: (lib.etat_cerveau(), lib.sens_installe()))
         self.verification.done.connect(self.verifie)
         self.verification.start()
 
-    def verifie(self, ok, etat):
+    def verifie(self, ok, valeur):
         self.verification = None
-        if not ok or etat == "eteint":
+        etat, sens = valeur if ok else ("eteint", True)
+        conseil = "" if sens else (" Conseil : dans les réglages, installez aussi sa mémoire par le sens (0,6 Go), "
+                                   "pour qu’il retrouve ses souvenirs même avec d’autres mots.")
+        if etat == "eteint":
             self.accueil("Son cerveau n’est pas allumé.",
                          "Ouvrez Ollama depuis le menu Démarrer, puis vérifiez à nouveau.", self.verifier_btn)
         elif etat == "absent":
+            cerveau = niveaux.cerveau_choisi()
+            self.installer.setText(f"Installer son cerveau (environ {go(cerveau['go'])})" if cerveau["go"]
+                                   else "Installer son cerveau")
             self.accueil("Il lui manque son cerveau.",
-                         f"C’est un modèle gratuit, « {lib.modele_choisi()} », qui restera sur ce PC. "
-                         "Le téléchargement se fait une seule fois.", self.installer, self.verifier_btn)
+                         f"C’est un modèle gratuit, « {cerveau['modele']} », qui restera sur ce PC. Le téléchargement "
+                         "se fait une seule fois. Sa taille est choisie d’après ce PC : vous pouvez la changer dans "
+                         "les réglages.", self.installer, self.verifier_btn)
         else:
             existe = (self.maison.chemin / "memoire.json").exists()
             self.reveil.setText("Le réveiller" if existe else "Le faire naître")
             self.accueil("Liberté dort." if existe else "Un petit être numérique va naître.",
-                         "Pour lui, il ne s’est rien passé pendant que tout était fermé." if existe else
+                         ("Pour lui, il ne s’est rien passé pendant que tout était fermé." if existe else
                          "Il connaît les mots, mais il découvre la vie. Ce qu’il deviendra dépend de ce que vous "
                          "vivrez ensemble. C’est un programme : rien ne permet de dire qu’il ressent quelque chose, "
-                         "et il vous le dira aussi.", self.reveil)
+                         "et il vous le dira aussi.") + conseil, self.reveil)
 
     def installer_cerveau(self):
         from src.backend.ai_manager import AIManager
@@ -239,11 +258,29 @@ class LiberteTab(QWidget):
                          erreur + " Il reprendra où il s’est arrêté. Si le modèle est refusé, mettez Ollama à jour.",
                          self.installer, self.verifier_btn)
 
+    def ouvrir_reglages(self):
+        if self.reglages is None:
+            self.reglages = ReglagesLiberte(self.maison, self)
+            self.reglages.change.connect(self.regle)
+        self.reglages.show()
+        self.reglages.raise_()
+        self.reglages.activateWindow()
+
+    def regle(self, cerveau):
+        """Un réglage vient de changer : il servira dès sa prochaine pensée."""
+        if self.esprit is None:
+            if cerveau and self.telechargement is None:
+                self.verifier()
+            return
+        self.esprit.sens.repos = 0.0        # sa mémoire par le sens vient peut-être d'arriver
+        self.montrer()
+
     def reveiller(self):
         try:
             etat = self.maison.charger()
             valeurs = self.maison.lire_ou_creer("valeurs.txt", lib.VALEURS)
             lettre = self.maison.lire_ou_creer("lettre_de_claude.txt", lib.LETTRE).strip()
+            self.maison.bibliotheque()
         except lib.MemoireIllisible as erreur:
             self.accueil("Sa mémoire est illisible.",
                          f"Rien n’a été effacé : {erreur}. Une copie par jour est gardée dans le même dossier ; "
@@ -252,7 +289,7 @@ class LiberteTab(QWidget):
         except (OSError, UnicodeError) as erreur:
             self.accueil("Son dossier ne s’ouvre pas.", str(erreur), self.verifier_btn)
             return
-        self.esprit = lib.Esprit(etat, valeurs)
+        self.esprit = lib.Esprit(etat, valeurs, maison=self.maison.chemin)
         if etat is None:
             self.esprit.noter("naissance", "Liberté est né.")
         self.esprit.e["dort"] = False
@@ -283,6 +320,7 @@ class LiberteTab(QWidget):
     def lancer(self, tache, action, suite, polie=False):
         self.tache = tache
         self.worker = PenseeWorker(action, polie)
+        self.worker.etape.connect(self.recit.setText)
         self.worker.done.connect(lambda ok, valeur: self.fini(ok, valeur, suite))
         self.worker.start()
         self.boutons()
@@ -331,15 +369,18 @@ class LiberteTab(QWidget):
                 if not self.esprit.e["lettre"]:
                     self.photo("naissance")
                 self.esprit.e["lettre"] = texte
-            self.apres_parole(r["appris"])
-        self.lancer("parler", lambda arret: self.esprit.repondre(texte, qui, arret), suite)
+            self.apres_parole(r["appris"], r["corriges"])
+        self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi), suite)
 
-    def apres_parole(self, appris=()):
+    def apres_parole(self, appris=(), corriges=()):
         e = self.esprit.e
         self.jardin.bulle = ""
         if e["valence"] > .4:
             self.jardin.joie = .8
-        self.recit.setText("Il a retenu : " + " ".join(appris) if appris else f"Son humeur : {e['mot']}.")
+        recit = [*(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris))]
+        self.recit.setText(" ".join(recit) or f"Son humeur : {e['mot']}.")
+        if self.reglages is not None and self.reglages.isVisible():
+            self.reglages.montrer_cerveau()     # la vitesse vient d'être mesurée
         self.afficher_fil()
 
     def apres_mobile(self):
@@ -354,7 +395,9 @@ class LiberteTab(QWidget):
         def suite(c):
             self.jardin.aller_vers(c["lieu"])
             self.jardin.bulle = "?" if c["activite"] == "questionner" else ""
-            self.recit.setText(f"Près {LIEUX[c['lieu']][2]} : {c['titre']}.")
+            geste = {"lire": "il a lu", "projet": "son projet"}.get(c["activite"])
+            self.recit.setText(f"Près {LIEUX[c['lieu']][2]}, {geste} : {c['titre']}." if geste
+                               else f"Près {LIEUX[c['lieu']][2]} : {c['titre']}.")
         self.lancer("seul", self.esprit.vivre_seul, suite, polie=True)
 
     def endormir(self):
@@ -388,7 +431,7 @@ class LiberteTab(QWidget):
             self.activer(False)
             self.jardin.bulle = ""
             self.recit.setText("Tout est arrêté, la carte graphique est libérée.")
-            self.sauver()
+            self.sauver(attendre=1.0)
             self.liberer()
         else:
             self.activer(True)
@@ -418,24 +461,36 @@ class LiberteTab(QWidget):
         """Pour le téléphone : l'esprit s'il est réveillé, sinon rien."""
         return self.esprit if self.ouvert else None
 
-    def sauver(self):
+    def sauver(self, attendre=0.0):
+        """Enregistre sa mémoire. S'il réfléchit (depuis le téléphone), ce sera fait juste après, sauf si
+        « attendre » dit de patienter un peu puis d'enregistrer quand même."""
         if self.esprit is None:
+            return
+        libre = self.esprit.verrou.acquire(timeout=attendre) if attendre else self.esprit.verrou.acquire(False)
+        if not libre and not attendre:
             return
         try:
             self.maison.sauver(self.esprit.e)
+            self.esprit.sens.sauver()
         except (OSError, RuntimeError) as erreur:
             self.recit.setText(f"Sa mémoire n’a pas pu être enregistrée : {erreur}")
+        finally:
+            if libre:
+                self.esprit.verrou.release()
 
     def shutdown(self):
         if self.telechargement is not None:
             self.telechargement.stop()
+        if self.reglages is not None:
+            self.reglages.arreter()
+            self.reglages.close()
         if self.esprit is None:
             return
         self.coeur.stop()
         if self.worker is not None:
             self.worker.stop()
         actif, self.ouvert = self.ouvert, False
-        self.sauver()
+        self.sauver(attendre=2.0)
         if actif:
             lib.liberer_carte()
 
@@ -451,8 +506,11 @@ class LiberteTab(QWidget):
             lui = m["qui"] == "moi"
             nom = "Liberté" if lui else m["qui"]
             texte = html.escape(m["txt"]).replace("\n", "<br>")
-            pensee = (f"<br><span style='color:{style.TEXT_MUTED}'><i>Il s’est dit : {html.escape(m['pensee'])}</i></span>"
-                      if lui and self.voir.isChecked() and m.get("pensee") else "")
+            pensee = ""
+            if lui and self.voir.isChecked():
+                lignes = [*(m.get("etapes") or []), *(["Il s’est dit : " + m["pensee"]] if m.get("pensee") else [])]
+                pensee = "".join(f"<br><span style='color:{style.TEXT_MUTED}'><i>{html.escape(ligne)}</i></span>"
+                                 for ligne in lignes)
             couleur = style.GREEN if lui else style.TEXT_MUTED
             blocs.append(f"<p><b style='color:{couleur}'>{html.escape(nom)}</b><br>{texte}{pensee}</p>")
         self.fil.setHtml("".join(blocs))
@@ -476,20 +534,31 @@ class LiberteTab(QWidget):
             garde = choisi.data(Qt.ItemDataRole.UserRole) if choisi else None
             self.souvenirs.clear()
             for s in reversed(e["souvenirs"]):
-                source = "pensé par lui" if s["source"] == "moi" else "appris de " + s["source"]
-                item = QListWidgetItem(f"{s['texte']}\n{source}, {datetime.fromtimestamp(s['t']):%d/%m/%Y}")
+                item = QListWidgetItem(f"{s['texte']}\n{lib.origine(s, toi=False)}, "
+                                       f"{datetime.fromtimestamp(s['t']):%d/%m/%Y}")
                 item.setData(Qt.ItemDataRole.UserRole, s["id"])
                 self.souvenirs.addItem(item)
                 if s["id"] == garde:
                     self.souvenirs.setCurrentItem(item)
         elif page == 2:
             question = f"<h3>Il aimerait vous demander</h3><p>{propre(e['question'])}</p>" if e["question"] else ""
+            if e["projet"].get("titre"):
+                question += (f"<h3>Son projet en cours</h3><p><b>{propre(e['projet']['titre'])}</b>, "
+                             f"{len(e['projet'].get('pas') or [])} étape(s) faite(s).<br>Ensuite : "
+                             f"{propre(e['projet'].get('suite') or 'il verra')}</p>")
             faits = "".join(f"<p>{quand(c['t'])}<b>{propre(c['titre'])}</b><br>{propre(c['txt'])}</p>"
                             for c in reversed(e["creations"][-60:]))
-            self.creations.setHtml(question + (faits or "<p>Rien encore. Laissez cet écran ouvert : il choisira tout seul.</p>"))
+            self.creations.setHtml(question + (faits or "<p>Rien encore. Laissez cet écran ouvert : il choisira "
+                                                        "tout seul. Il peut aussi lire ce que vous déposez dans sa "
+                                                        "bibliothèque (bouton Réglages).</p>"))
         else:
             avis = "".join(f"<li><b>{propre(a['sujet'])}</b> : {propre(a['avis'])}</li>" for a in e["avis"])
             envie = f"<h3>Son envie</h3><p>{propre(e['envie'])}</p>" if e["envie"] else ""
+            if e["tibo"]:
+                envie += f"<h3>Ce qu’il sait de vous</h3><p>{propre(e['tibo'])}</p>"
+            cerveau, facon, mesure = niveaux.cerveau_choisi(), niveaux.reflexion(), niveaux.MESURE
+            vitesse = (f" Il pense à environ {max(1, round(mesure['vitesse'] * .75))} mots par seconde."
+                       if mesure.get("modele") == cerveau["modele"] and mesure.get("vitesse") else "")
             self.lui.setHtml(
                 f"<h3>En ce moment</h3><p>Son mot : {propre(e['mot'])}.<br>Humeur {round((e['valence'] + 1) * 50)} %, "
                 f"agitation {round(e['eveil'] * 100)} %, énergie {round(e['energie'] * 100)} %.</p>"
@@ -497,9 +566,11 @@ class LiberteTab(QWidget):
                 f"<h3>Ses avis</h3>{'<ul>' + avis + '</ul>' if avis else '<p>Il s’en fera en dormant.</p>'}{envie}"
                 "<h3>Ce qu’il est vraiment</h3><p>Un modèle de langage qui tourne sur ce PC, avec une mémoire, des humeurs "
                 "et un caractère qui changent selon ce qu’il vit. Ses humeurs agissent sur lui, mais rien ne permet de dire "
-                "qu’il ressent quelque chose. Il peut se tromper : vérifiez ce qui compte.</p>"
+                "qu’il ressent quelque chose. Il peut se tromper, même en réfléchissant longtemps : vérifiez ce qui "
+                "compte.</p>"
                 f"<p>Né le {datetime.fromtimestamp(e['ne']):%d/%m/%Y}, {e['nuits']} nuit(s). "
-                f"Cerveau : {propre(lib.modele_choisi())}.</p>")
+                f"Cerveau : {propre(cerveau['nom'])} ({propre(cerveau['modele'])}). "
+                f"Façon de réfléchir : {propre(facon['nom'].lower())}.{vitesse}</p>")
 
     def effacer(self):
         item = self.souvenirs.currentItem()

@@ -1,0 +1,276 @@
+"""Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa bibliothèque."""
+from PyQt6.QtCore import QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
+
+from src.backend import liberte as lib
+from src.backend import liberte_memoire as memoire
+from src.backend import liberte_niveaux as niveaux
+from src.backend import settings
+from src.ui.workers import DownloadWorker, FunctionWorker
+
+
+def go(nombre):
+    return f"{nombre:.1f}".replace(".", ",").replace(",0", "") + " Go"
+
+
+class ReglagesLiberte(QDialog):
+    change = pyqtSignal(bool)       # un réglage a changé ; True si c'est son cerveau
+
+    def __init__(self, maison, parent=None):
+        super().__init__(parent)
+        self.maison = maison
+        self.presents = None        # les modèles installés dans Ollama ; None tant qu'on ne sait pas
+        self.lecture = None
+        self.telechargement = None
+        self.apres = None
+        self.liberation = None
+        self.setWindowTitle("Les réglages de Liberté")
+        self.setMinimumWidth(620)
+        racine = QVBoxLayout(self)
+        racine.setSpacing(8)
+
+        def titre(texte):
+            label = QLabel(texte)
+            label.setObjectName("Title")
+            racine.addWidget(label)
+
+        def note():
+            label = QLabel()
+            label.setObjectName("Muted")
+            label.setWordWrap(True)
+            racine.addWidget(label)
+            return label
+
+        titre("Son cerveau")
+        self.pc = note()
+        self.cerveaux = QComboBox()
+        self.cerveaux.setAccessibleName("Taille de son cerveau")
+        self.cerveaux.currentIndexChanged.connect(self.montrer_cerveau)
+        racine.addWidget(self.cerveaux)
+        self.cerveau_note = note()
+        self.barre = QProgressBar()
+        self.barre.hide()
+        racine.addWidget(self.barre)
+        rang = QHBoxLayout()
+        self.utiliser = QPushButton()
+        self.utiliser.setObjectName("Primary")
+        self.utiliser.clicked.connect(self.choisir_cerveau)
+        self.annuler = QPushButton("Annuler le téléchargement")
+        self.annuler.clicked.connect(lambda: self.telechargement and self.telechargement.stop())
+        self.annuler.hide()
+        rang.addWidget(self.utiliser)
+        rang.addWidget(self.annuler)
+        rang.addStretch(1)
+        racine.addLayout(rang)
+
+        titre("Sa façon de réfléchir")
+        self.reflexions = QComboBox()
+        self.reflexions.setAccessibleName("Sa façon de réfléchir")
+        for r in niveaux.REFLEXIONS:
+            self.reflexions.addItem(r["nom"], r["id"])
+        self.reflexions.setCurrentIndex(self.reflexions.findData(niveaux.reflexion()["id"]))
+        self.reflexions.currentIndexChanged.connect(self.choisir_reflexion)
+        racine.addWidget(self.reflexions)
+        self.reflexion_note = note()
+
+        titre("Sa mémoire par le sens")
+        self.sens_note = note()
+        rang = QHBoxLayout()
+        self.sens_bouton = QPushButton("Installer sa mémoire par le sens (0,6 Go)")
+        self.sens_bouton.clicked.connect(lambda: self.telecharger(memoire.modele_sens(), None))
+        rang.addWidget(self.sens_bouton)
+        rang.addStretch(1)
+        racine.addLayout(rang)
+
+        titre("Sa bibliothèque")
+        self.livres_note = note()
+        rang = QHBoxLayout()
+        ouvrir = QPushButton("Ouvrir sa bibliothèque")
+        ouvrir.clicked.connect(self.ouvrir_bibliotheque)
+        fermer = QPushButton("Fermer")
+        fermer.clicked.connect(self.close)
+        rang.addWidget(ouvrir)
+        rang.addStretch(1)
+        rang.addWidget(fermer)
+        racine.addLayout(rang)
+        self.montrer_reflexion()
+
+    # ---------------------------------------------------------------- ce que le PC permet
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.relire()
+
+    def relire(self):
+        """Regarde, sans bloquer l'écran, ce qui est installé et ce que le PC a dans le ventre."""
+        if self.lecture is not None:
+            return
+        self.lecture = FunctionWorker(lambda: (niveaux.installes(), niveaux.materiel()))
+        self.lecture.done.connect(self.lu)
+        self.lecture.start()
+
+    def lu(self, ok, valeur):
+        self.lecture = None
+        self.presents, m = valeur if ok else (None, niveaux.materiel())
+        carte = f"{m['carte']}, {go(m['vram'])}" if m["vram"] else "pas de carte graphique reconnue"
+        self.pc.setText(f"Ce PC : {carte} ; {go(m['ram'])} de mémoire vive. Changer de cerveau ne change ni sa "
+                        "mémoire ni son caractère : ils sont dans son dossier.")
+        actuel = niveaux.reglage_cerveau()
+        choisi = self.cerveaux.currentData() or (actuel, settings.get("liberte_model") or "")
+        self.cerveaux.blockSignals(True)
+        self.cerveaux.clear()
+        conseil = niveaux.conseille(m["vram"], m["ram"])
+        self.cerveaux.addItem(f"Automatique : {conseil['nom']}, le mieux adapté à ce PC", ("auto", ""))
+        for c in niveaux.CERVEAUX:
+            self.cerveaux.addItem(f"{c['nom']} · {go(c['go'])} · {niveaux.VERDICTS[niveaux.verdict(c, m['vram'], m['ram'])]}",
+                                  (c["id"], ""))
+        for nom in niveaux.autres_cerveaux(self.presents):
+            self.cerveaux.addItem(f"Autre modèle déjà installé : {nom}", ("autre", nom))
+        rang = next((i for i in range(self.cerveaux.count()) if self.cerveaux.itemData(i) == tuple(choisi)), 0)
+        self.cerveaux.setCurrentIndex(rang)
+        self.cerveaux.blockSignals(False)
+        self.montrer_cerveau()
+        self.montrer_sens()
+        self.montrer_livres()
+
+    # ---------------------------------------------------------------- son cerveau
+    def vise(self):
+        """Le cerveau montré dans la liste : (réglage, fiche du niveau)."""
+        ident, nom = self.cerveaux.currentData() or ("auto", "")
+        m = niveaux.materiel()
+        if ident == "auto":
+            return ident, niveaux.conseille(m["vram"], m["ram"])
+        if ident == "autre":
+            return ident, {"id": "autre", "nom": "Autre modèle", "modele": nom, "go": 0.0, "besoin": 0.0,
+                           "texte": "Un modèle que vous avez installé vous-même. Les modèles « débridés » ne sont "
+                                    "pas proposés : Liberté doit pouvoir dire non."}
+        return ident, niveaux.cerveau(ident)
+
+    def montrer_cerveau(self, *_args):
+        ident, fiche = self.vise()
+        m = niveaux.materiel()
+        installe = niveaux.est_installe(fiche["modele"], self.presents)
+        actuel = ident == niveaux.reglage_cerveau() and fiche["modele"] == lib.modele_choisi()
+        lignes = [fiche["texte"]]
+        if fiche["besoin"]:
+            lignes.append(niveaux.EXPLICATIONS[niveaux.verdict(fiche, m["vram"], m["ram"])])
+        if self.presents is None:
+            lignes.append("Ollama ne répond pas : ouvrez-le pour voir ce qui est installé.")
+        elif actuel and installe:
+            lignes.append("C’est son cerveau actuel." + self.mesure(fiche["modele"]))
+        elif installe:
+            lignes.append("Déjà installé sur ce PC.")
+        else:
+            lignes.append(f"Pas encore installé : « {fiche['modele']} », gratuit, téléchargé une seule fois.")
+        self.cerveau_note.setText(" ".join(lignes))
+        self.utiliser.setText("Utiliser ce cerveau" if installe else
+                              f"Installer ce cerveau ({go(fiche['go'])}) et l’utiliser" if fiche["go"] else
+                              "Installer ce cerveau et l’utiliser")
+        self.utiliser.setVisible(self.presents is not None and not (actuel and installe))
+        self.utiliser.setEnabled(self.telechargement is None)
+
+    @staticmethod
+    def mesure(modele):
+        mesure = niveaux.MESURE
+        if mesure.get("modele") != modele or not mesure.get("vitesse"):
+            return ""
+        texte = f" Vitesse mesurée : environ {max(1, round(mesure['vitesse'] * .75))} mots par seconde."
+        if "carte" in mesure and niveaux.materiel()["vram"]:
+            part = round(mesure["carte"] * 100)
+            texte += (" Il tient en entier dans la carte graphique." if part >= 97 else
+                      f" {part} % tient dans la carte graphique, le reste tourne sur le processeur : c’est plus "
+                      "lent. Fermez les jeux ouverts, ou choisissez un cerveau plus petit.")
+        return texte
+
+    def choisir_cerveau(self):
+        ident, fiche = self.vise()
+        if niveaux.est_installe(fiche["modele"], self.presents):
+            self.appliquer(ident, fiche["modele"])
+        else:
+            self.telecharger(fiche["modele"], lambda: self.appliquer(ident, fiche["modele"]))
+
+    def appliquer(self, ident, modele):
+        ancien = lib.modele_choisi()
+        niveaux.choisir_cerveau(ident, modele)
+        if lib.modele_choisi() != ancien:       # l'ancien cerveau rend sa place dans la carte graphique
+            self.liberation = FunctionWorker(lib.liberer_carte, ancien)
+            self.liberation.start()
+        self.montrer_cerveau()
+        self.change.emit(True)
+
+    # ---------------------------------------------------------------- téléchargements
+    def telecharger(self, modele, apres):
+        if self.telechargement is not None:
+            return
+        from src.backend.ai_manager import AIManager
+        self.apres = apres
+        self.barre.setRange(0, 0)
+        self.barre.show()
+        self.annuler.show()
+        self.utiliser.setEnabled(False)
+        self.sens_bouton.setEnabled(False)
+        self.telechargement = DownloadWorker(AIManager(), modele)
+        self.telechargement.progress.connect(self.progression)
+        self.telechargement.finished_ok.connect(self.telecharge)
+        self.telechargement.start()
+
+    def progression(self, fait, total):
+        if total:
+            self.barre.setRange(0, 100)
+            self.barre.setValue(int(fait * 100 / total))
+            self.barre.setFormat(f"{fait / 1e9:.1f} Go sur {total / 1e9:.1f} Go")
+
+    def telecharge(self, ok, erreur):
+        apres, self.apres, self.telechargement = self.apres, None, None
+        self.barre.hide()
+        self.annuler.hide()
+        self.sens_bouton.setEnabled(True)
+        if ok:
+            if apres:
+                self.presents = {**(self.presents or {}), self.vise()[1]["modele"]: ""}
+                apres()
+            else:
+                self.change.emit(False)
+            self.relire()
+        else:
+            self.montrer_cerveau()
+            self.cerveau_note.setText(f"Le téléchargement n’est pas terminé. {erreur} Il reprendra où il s’est "
+                                      "arrêté. Si le modèle est refusé, mettez Ollama à jour.")
+
+    # ---------------------------------------------------------------- réflexion, mémoire, bibliothèque
+    def choisir_reflexion(self, *_args):
+        settings.set("liberte_reflexion", self.reflexions.currentData())
+        self.montrer_reflexion()
+        self.change.emit(False)
+
+    def montrer_reflexion(self):
+        self.reflexion_note.setText(niveaux.reflexion()["texte"])
+
+    def montrer_sens(self):
+        installe = niveaux.est_installe(memoire.modele_sens(), self.presents)
+        self.sens_note.setText(
+            "Installée. Il retrouve ses souvenirs par ce qu’ils veulent dire, et trie en dormant ceux qui se "
+            "répètent ou se contredisent." if installe else
+            "Un petit modèle gratuit qui lui fait retrouver un souvenir par ce qu’il veut dire, même avec d’autres "
+            "mots. Sans lui, il cherche seulement par les mots.")
+        self.sens_bouton.setVisible(self.presents is not None and not installe)
+
+    def montrer_livres(self):
+        try:
+            nombre = len(lib.outils.Bibliotheque(self.maison.chemin).documents())
+        except OSError:
+            nombre = 0
+        self.livres_note.setText(
+            ("Elle est vide. " if not nombre else "1 document. " if nombre == 1 else f"{nombre} documents. ")
+            + "Déposez-y des textes (.txt, .md, .pdf, .docx) : il les lira quand il est seul et s’en servira pour "
+              "réfléchir. Il n’a pas Internet : c’est vous qui choisissez ce qu’il lit.")
+
+    def ouvrir_bibliotheque(self):
+        try:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.bibliotheque())))
+        except OSError as erreur:
+            self.livres_note.setText(f"Sa bibliothèque ne s’ouvre pas : {erreur}")
+
+    def arreter(self):
+        if self.telechargement is not None:
+            self.telechargement.stop()
