@@ -111,14 +111,18 @@ class ReglagesLiberte(QDialog):
         racine.addStretch(1)
         self.pied = QWidget()
         rang = QHBoxLayout(self.pied)
-        ouvrir = QPushButton("Ouvrir sa bibliothèque")
+        ouvrir = QPushButton("Sa bibliothèque")
         ouvrir.clicked.connect(self.ouvrir_bibliotheque)
-        self.propositions = QPushButton("Ouvrir ses propositions")
+        self.propositions = QPushButton("Ses propositions")
         self.propositions.clicked.connect(self.ouvrir_propositions)
+        self.carnet = QPushButton("Son carnet")
+        self.carnet.clicked.connect(self.ouvrir_carnet)
         fermer = QPushButton("Fermer")
         fermer.clicked.connect(self.close)
+        rang.addWidget(QLabel("Ouvrir :"))      # trois boutons : leur nom doit rester court pour tenir sur un rang
         rang.addWidget(ouvrir)
         rang.addWidget(self.propositions)
+        rang.addWidget(self.carnet)
         rang.addStretch(1)
         rang.addWidget(fermer)
         cadre.addWidget(self.pied)
@@ -308,12 +312,16 @@ class ReglagesLiberte(QDialog):
     def montrer_ecole(self):
         e = self.etat()
         etudes, idees = (len(e.get("etudes") or {}), len(e.get("propositions") or [])) if e else (0, 0)
-        ou_il_en_est = (f" Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son programme et fait "
+        pages = len(e.get("carnet") or {}) if e else 0
+        ou_il_en_est = (f" Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son programme, écrit "
+                        f"{pages} {'page' if pages < 2 else 'pages'} de son carnet et fait "
                         f"{idees} {'proposition' if idees < 2 else 'propositions'}." if e else "")
         self.ecole_note.setText(
-            "Il lit son propre programme et écrit ses idées de mise à jour dans son dossier. Il ne peut ni changer son "
-            "code ni en exécuter : c’est vous et Claude qui décidez." + ou_il_en_est)
+            "Il lit son propre programme, tient un carnet de ce qu’il en comprend, et écrit ses idées de mise à jour "
+            "dans son dossier. Il ne peut ni changer son code ni en exécuter : c’est vous et Claude qui décidez."
+            + ou_il_en_est)
         self.propositions.setEnabled((self.maison.chemin / "propositions.txt").exists())
+        self.carnet.setEnabled((self.maison.chemin / "carnet.txt").exists())
 
     def choisir_ecole(self, ouverte):
         settings.set("liberte_ecole", "" if ouverte else "non")
@@ -321,6 +329,9 @@ class ReglagesLiberte(QDialog):
 
     def ouvrir_propositions(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "propositions.txt")))
+
+    def ouvrir_carnet(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "carnet.txt")))
 
     def ouvrir_bibliotheque(self):
         try:

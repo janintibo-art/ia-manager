@@ -382,15 +382,17 @@ class LiberteTab(QWidget):
                     self.esprit.e["lettre"] = courrier["lettre"]
                 if courrier.get("version"):
                     self.esprit.e["version_code"] = ecole.VERSION
-            self.apres_parole(r["appris"], r["corriges"])
+            self.apres_parole(r["appris"], r["corriges"], r["pages"], r["repris"])
         self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi), suite)
 
-    def apres_parole(self, appris=(), corriges=()):
+    def apres_parole(self, appris=(), corriges=(), pages=(), repris=False):
         e = self.esprit.e
         self.jardin.bulle = ""
         if e["valence"] > .4:
             self.jardin.joie = .8
-        recit = [*(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris))]
+        recit = [*(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
+                 *(f"Correction notée dans son carnet, page « {titre} »." for titre in pages),
+                 *(["Vos mots sont gardés tels quels dans sa mémoire."] * bool(repris))]
         self.recit.setText(" ".join(recit) or f"Son humeur : {e['mot']}.")
         if self.reglages is not None and self.reglages.isVisible():
             self.reglages.montrer_cerveau()     # la vitesse vient d'être mesurée
@@ -589,6 +591,27 @@ class LiberteTab(QWidget):
                           + (" Un morceau a été trop difficile pour son cerveau actuel." if len(e["butees"]) == 1
                              else f" {len(e['butees'])} morceaux ont été trop difficiles pour son cerveau actuel."
                              if e["butees"] else "") + "</p>")
+            if e["carnet"]:
+                # Son carnet d'élève : les quatre pages qu'il a écrites le plus récemment, avec où il en est du
+                # chapitre. Tout le carnet est dans son dossier.
+                suivi = {ident: (fait, total) for ident, _, fait, total in self.esprit.ecole.avancement(e["etudes"])}
+
+                def page(p):
+                    fait, total = suivi.get(p.get("chapitre"), (0, 0))
+                    etudie = (f" <span style='color:{style.TEXT_MUTED}'>({fait} {'morceau étudié' if fait < 2 else 'morceaux étudiés'}"
+                              f" sur {total})</span>" if total else "")
+                    corrige = "".join(f"<br><span style='color:{style.ACCENT_HOVER}'>Corrigé le "
+                                      f"{datetime.fromtimestamp(c['t']):%d/%m} :</span> {propre(c['txt'])}"
+                                      for c in p.get("corrections") or [])
+                    doute = (f"<br><span style='color:{style.TEXT_MUTED}'>Il se demande encore : "
+                             f"{propre(p['question'])}</span>" if p.get("question") else "")
+                    return f"<p><b>{propre(p['titre'])}</b>{etudie}<br>{propre(p['txt'])}{corrige}{doute}</p>"
+                pages = sorted(e["carnet"].values(), key=lambda p: -p.get("t", 0))
+                envie += ("<h3>Son carnet d’élève</h3>" + "".join(page(p) for p in pages[:4])
+                          + f"<p style='color:{style.TEXT_MUTED}'>Il y écrit la nuit, avec ses mots. "
+                          + (f"Ses {len(pages)} pages sont" if len(pages) > 1 else "Sa page est")
+                          + " dans son dossier, fichier carnet.txt. S’il se trompe, dites-le-lui : votre correction "
+                            "est écrite sous la page, et il en tient compte.</p>")
             self.lui.setHtml(
                 f"<h3>En ce moment</h3><p>Son mot : {propre(e['mot'])}.<br>Humeur {round((e['valence'] + 1) * 50)} %, "
                 f"agitation {round(e['eveil'] * 100)} %, énergie {round(e['energie'] * 100)} %.</p>"

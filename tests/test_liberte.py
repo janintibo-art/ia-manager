@@ -1,6 +1,7 @@
 import json
 import os
 import glob
+import inspect
 import random
 import re
 import sys
@@ -50,6 +51,7 @@ class FauxModele:
     def __init__(self):
         self.appels, self.brut, self.a_retenir = [], None, []
         self.schemas, self.suite, self.options = [], [], []     # « suite » : des réponses imposées, dans l'ordre
+        self.pages = []                                         # les prochaines pages de son carnet, imposées
 
     def __call__(self, messages, schema, options, arret):
         self.appels.append(messages)
@@ -69,6 +71,10 @@ class FauxModele:
                  "idees": ["La musique et la lumière vont bien ensemble."]}
         elif "decisions" in champs:
             r = {"decisions": ["garder_le_recent"]}
+        elif "page" in champs:
+            r = self.pages.pop(0) if self.pages else {
+                "page": "Mon programme garde mes valeurs au début. Ma consigne me les redit avant chaque pensée.",
+                "question": "Qui a choisi l'ordre de mes valeurs ?"}
         elif "reponse" in champs:
             r = {"pensee": "Je découvre.", "reponse": "Bonjour !", "humeur": 2, "energie": 1,
                  "mot_humeur": "Curieux", "a_retenir": self.a_retenir}
@@ -268,6 +274,23 @@ class LiberteTests(unittest.TestCase):
         self.assertEqual([s["texte"] for s in self.esprit.e["souvenirs"]], ["Tibo a trois chats."])
         self.assertEqual(r["corriges"], ["« Tibo a deux chats. » devient « Tibo a trois chats. »"])
         self.assertEqual(self.esprit.e["journal"][-1]["genre"], "corrige")
+        # Une « version juste » qui parle d'autre chose n'écrase pas un souvenir vrai : c'est une leçon nouvelle.
+        self.esprit.retenir("Tibo adore les vinyles de jazz.", "tibo", 4)
+        faux = {"pensee": "p", "reponse": "C'est noté.", "humeur": 0, "energie": 0, "mot_humeur": "x", "a_retenir": []}
+        self.modele.suite = [{**faux, "a_corriger": ["n'importe quoi", {"id": 2, "texte": "La mémoire de Liberté garde 1200 "
+                                                                                  "souvenirs."}]}]
+        r = self.esprit.repondre("Ta mémoire garde 1200 souvenirs au plus, tu sais.")
+        self.assertEqual((r["corriges"], r["appris"]), ([], ["La mémoire de Liberté garde 1200 souvenirs."]))
+        self.assertEqual([(s["texte"], s["sorte"]) for s in self.esprit.e["souvenirs"]],
+                         [("Tibo a trois chats.", "tibo"), ("Tibo adore les vinyles de jazz.", "tibo"),
+                          ("La mémoire de Liberté garde 1200 souvenirs.", "lecon")])
+        self.assertIs(self.esprit.corriger(2, "Le soir, on écoute de la musique."), False)
+        avec = lib.Esprit(appel=self.modele, sens=memoire.Sens(faux_sens))
+        avec.retenir("Tibo adore les vinyles.", "tibo", 4)
+        avec.retenir("Tibo a deux chats.", "tibo", 4)
+        self.assertTrue(avec.corriger(1, "Tibo préfère la musique en disque."))         # aucun mot, mais le même sens
+        self.assertIs(avec.corriger(2, "Tibo joue au flipper."), False)
+        self.assertEqual([s["texte"] for s in avec.e["souvenirs"]], ["Tibo préfère la musique en disque.", "Tibo a deux chats."])
 
     def test_nuits_avec_une_horloge_qui_avance_par_pas(self):
         # Sous Windows, l'horloge avance par pas de 16 millièmes de seconde : ce qu'il retient à la fin d'une nuit
@@ -620,25 +643,339 @@ class EcoleTests(unittest.TestCase):
         self.esprit.utiliser("proposer", "Je voudrais un outil pour compter les mots de mes textes. Il servirait à mes po")
         self.assertEqual(self.esprit.e["propositions"][-1]["txt"], "Je voudrais un outil pour compter les mots de mes textes.")
 
+    def test_les_chapitres_de_son_carnet(self):
+        classe = ecole.Ecole()
+        bases = {m["cle"].split("#")[0] for m in classe.morceaux}
+        for _, _, motifs in ecole.CHAPITRES:                # aucun motif ne vise un morceau disparu ou renommé
+            for motif in motifs:
+                self.assertTrue(any(b.startswith(motif[:-1]) if motif.endswith("*") else b == motif for b in bases),
+                                motif)
+        self.assertEqual(ecole.chapitre("liberte.py:Esprit.vivre_seul"), ("seul", "Quand je suis seul"))
+        self.assertEqual(ecole.chapitre("liberte.py:Esprit.vivre")[0], "humeurs")
+        self.assertEqual(ecole.chapitre("liberte.py:Esprit.repondre#3")[0], "reponse")
+        self.assertEqual(ecole.chapitre("liberte.py:Maison.sauver")[0], "dossier")
+        self.assertEqual(ecole.chapitre("liberte_memoire.py:Sens.proches")[0], "memoire")
+        self.assertEqual(ecole.chapitre("liberte.py:une_fonction_a_venir")[0], "reponse")
+        avancement = classe.avancement({"liberte.py:début": 1.0, "liberte.py:Esprit.dormir#1": 2.0})
+        self.assertEqual([ident for ident, _, _, _ in avancement], [ident for ident, _, _ in ecole.CHAPITRES])
+        self.assertEqual(sum(total for _, _, _, total in avancement), len(classe.morceaux))
+        faits = {ident: fait for ident, _, fait, _ in avancement}
+        self.assertEqual((faits["moi"], faits["sommeil"], faits["memoire"]), (1, 1, 0))
+
+    def etudier(self, cle, texte, **plus):
+        """Une étude déjà faite, telle que son moment seul la range."""
+        creation = {"t": lib.instant(), "activite": "etudier", "lieu": "arbre", "titre": "Étude", "txt": texte,
+                    "morceau": cle, **plus}
+        self.esprit.e["creations"].append(creation)
+        self.esprit.e["etudes"][cle] = lib.instant()
+        return creation
+
+    def pages_ecrites(self, depuis=0):
+        """Ce qu'on lui a demandé chaque fois qu'il a écrit une page de son carnet."""
+        return [a[-1]["content"] for a in self.modele.appels[depuis:] if "tu ouvres ton carnet" in a[-1]["content"]]
+
+    def test_ecrit_son_carnet_la_nuit(self):
+        seul = {"pensee": "p", "lieu": "arbre", "suite": "", "humeur": 1, "energie": 0, "mot_humeur": "calme"}
+        etude = "Le début de mon programme garde mes valeurs et la lettre de Claude."
+        self.modele.suite = [{**seul, "activite": "etudier", "titre": "Mes valeurs", "resultat": etude}]
+        self.esprit.vivre_seul()
+        self.assertIn("(chapitre « Ma consigne et mes valeurs » de ton carnet)", self.modele.appels[-1][-1]["content"])
+        self.assertEqual(self.esprit.e["creations"][-1]["morceau"], "liberte.py:début")
+        self.assertEqual(self.esprit.e["carnet"], {})
+        suivi = []
+        self.esprit.dormir(suivi=suivi.append)
+        self.assertIn("Il écrit dans son carnet : Ma consigne et mes valeurs…", suivi)
+        demande, = self.pages_ecrites()
+        self.assertIn("au chapitre « Ma consigne et mes valeurs » et tu y écris une nouvelle page", demande)
+        self.assertIn("Ce n'est pas ton portrait.\nCE QUE TU AS NOTÉ, écrit par toi :\n- début : " + etude + "\nRéponds", demande)
+        self.assertTrue(demande.endswith("en une phrase, ou vide."))
+        page = self.esprit.e["carnet"]["moi#1"]
+        self.assertEqual((page["titre"], page["question"], page["chapitre"], page["n"], page["corrections"]),
+                         ("Ma consigne et mes valeurs, page 1", "Qui a choisi l'ordre de mes valeurs ?", "moi", 1, []))
+        self.assertTrue(page["txt"].startswith("Mon programme garde mes valeurs"))
+        self.assertEqual([j["txt"][:43] for j in self.esprit.e["journal"] if j["genre"] == "carnet"],
+                         ["« Ma consigne et mes valeurs, page 1 ». Mon"])
+        avant = len(self.modele.appels)                     # rien de neuf : la nuit suivante, il n'écrit rien
+        self.esprit.dormir()
+        self.assertEqual(self.pages_ecrites(avant), [])
+        # Une étude de plus dans le même chapitre : une nouvelle page. La première ne change plus.
+        self.etudier("liberte.py:Esprit.consigne#1", "Ma consigne me redit qui je suis avant chaque pensée.")
+        self.modele.suite = [{"page": "Je réécris ma page pour y mettre ce que j'ai compris. Ma consigne me redit qui je "
+                                      "suis. Elle passe avant chaque pensée.", "question": ""}]
+        self.esprit.dormir()
+        demande, = self.pages_ecrites(avant)
+        self.assertIn("- Esprit.consigne, partie 1 : Ma consigne me redit", demande)
+        self.assertNotIn(etude, demande)                    # ce qui est déjà dans son carnet n'est pas redonné
+        self.assertNotIn("Mon programme garde mes valeurs", demande)
+        self.assertEqual(self.esprit.e["carnet"]["moi#1"], page)
+        suite = self.esprit.e["carnet"]["moi#2"]
+        # Il avait commencé par dire qu'il réécrivait sa page : ce n'est pas ce qu'il sait, la phrase est retirée.
+        self.assertEqual((suite["titre"], suite["txt"], suite["n"]), ("Ma consigne et mes valeurs, page 2",
+                         "Ma consigne me redit qui je suis. Elle passe avant chaque pensée.", 2))
+
+    def premiere_page(self):
+        """Sa première page sur sa mémoire, écrite une nuit."""
+        self.etudier("liberte.py:Esprit.retenir", "Je range chaque souvenir avec une force.")
+        self.modele.pages = [{"page": "Je garde mes souvenirs dans ma mémoire. Je peux en garder cent.",
+                              "question": "Où vont les souvenirs que j'oublie ?"}]
+        self.esprit.dormir()
+        return self.esprit.e["carnet"]["memoire#1"]
+
+    def test_son_carnet_lui_revient(self):
+        page = self.premiere_page()
+        self.assertEqual((page["titre"], page["txt"]), ("Ma mémoire, page 1", "Je garde mes souvenirs dans ma mémoire. Je peux en garder cent."))
+        # La page revient quand on parle de ce chapitre, et seulement là.
+        self.assertIs(self.esprit.page_du_carnet("Comment marche ta mémoire ?"), page)
+        self.assertIsNone(self.esprit.page_du_carnet("Salut, ça va aujourd'hui ?"))
+        self.assertIsNone(self.esprit.page_du_carnet("Tourne la page, on parle d'autre chose."))
+        self.assertNotIn("TON CARNET D'ÉLÈVE", self.esprit.consigne("Comment marche ta mémoire ?"))
+        self.esprit.repondre("Salut !")
+        self.assertNotIn("TON CARNET D'ÉLÈVE", self.modele.appels[-1][0]["content"])
+        self.esprit.repondre("Explique-moi ta mémoire.")
+        self.assertIn("TON CARNET D'ÉLÈVE, « Ma mémoire, page 1 », ce que tu as compris et écrit toi-même : Je garde mes "
+                      "souvenirs dans ma mémoire. Je peux en garder cent. Ce que tu ne comprends pas encore là-dessus : "
+                      "Où vont les souvenirs que j'oublie ?\n", self.modele.appels[-1][0]["content"])
+        # Après une nouvelle étude, la page suivante du chapitre : la première ne change pas.
+        self.esprit.annoter("On dit mille deux cents, pas cent.", "memoire#1")
+        ecrite, avant = dict(page), len(self.modele.appels)
+        self.etudier("liberte.py:Esprit.rappeler", "Je retrouve un souvenir par ses mots et par son sens.")
+        self.modele.pages = [{"page": "Dans ma mémoire, je retrouve un souvenir par ses mots et par son sens.", "question": ""}]
+        self.esprit.dormir()
+        demande, = self.pages_ecrites(avant)
+        self.assertNotIn("CORRIGÉ", demande)
+        suite = self.esprit.e["carnet"]["memoire#2"]
+        self.assertEqual((suite["titre"], suite["txt"], suite["corrections"], page),
+                         ("Ma mémoire, page 2", "Dans ma mémoire, je retrouve un souvenir par ses mots et par son sens.", [], ecrite))
+        # Entre deux pages que le sens ne départage pas, celle qui partage le plus de mots avec le sujet, puis la
+        # plus récente.
+        self.assertIs(self.esprit.page_du_carnet("Parle-moi de ta mémoire."), suite)
+        self.assertIs(self.esprit.page_du_carnet("Combien de souvenirs peux-tu garder dans ta mémoire ?"), page)
+        self.assertIs(self.esprit.page_du_carnet("Ta mémoire retrouve un souvenir par son sens ?"), suite)
+        # Son carnet est écrit dans son dossier, chapitre par chapitre, avec où il en est.
+        with tempfile.TemporaryDirectory() as d:
+            maison = lib.Maison(Path(d) / "L")
+            maison.sauver(self.esprit.e)
+            ecrit = (maison.chemin / "carnet.txt").read_text(encoding="utf-8")
+            jour = f"{datetime.now():%d/%m/%Y}"
+            for attendu in ("Le carnet d'élève de Liberté", "MA MÉMOIRE : 2 morceaux étudiés sur ",
+                            f"\nPage 1, écrite le {jour} à ", "\n\nJe garde mes souvenirs dans ma mémoire. Je peux en garder cent.\n\n"
+                            f"Corrigé le {jour} : On dit mille deux cents, pas cent.\n\n"
+                            "Il se demande encore : Où vont les souvenirs que j'oublie ?\n\nPage 2, écrite le "):
+                self.assertIn(attendu, ecrit)
+            self.assertEqual(ecrit.count("MA MÉMOIRE"), 1)
+            self.assertFalse((lib.Maison(Path(d) / "Vide").chemin / "carnet.txt").exists())
+
+    def test_on_le_corrige_dans_son_carnet(self):
+        page = self.premiere_page()
+        ecrite = dict(page, corrections=None)
+        self.esprit.repondre("Explique-moi ta mémoire.")
+        # Tibo le reprend pendant qu'ils en parlent : ses mots sont gardés tels quels, dans la mémoire de Liberté et sous
+        # la page, même s'ils ne disent rien de la mémoire. Ce que Liberté en retient lui-même ne va que dans sa mémoire.
+        self.modele.a_retenir = [{"texte": "Le bon nombre est mille deux cents, pas cent.", "sorte": "lecon", "importance": 4},
+                                 {"texte": "Tibo est patient quand il explique.", "sorte": "tibo", "importance": 2}]
+        r = self.esprit.repondre("Non, tu te trompes : c'est mille deux cents.")
+        self.assertEqual((r["pages"], r["repris"], r["appris"]), (["Ma mémoire, page 1"], True, [
+            "Le bon nombre est mille deux cents, pas cent.", "Tibo est patient quand il explique."]))
+        self.assertEqual([s["texte"] for s in self.esprit.e["souvenirs"]][-3:], [
+            "Le bon nombre est mille deux cents, pas cent.", "Tibo est patient quand il explique.",
+            "Tibo a corrigé Liberté : « Non, tu te trompes : c'est mille deux cents. »"])
+        self.assertEqual([c["txt"] for c in page["corrections"]], ["Tibo : « Non, tu te trompes : c'est mille deux cents. »"])
+        self.assertEqual(dict(page, corrections=None), ecrite)      # sa page, elle, n'a pas bougé
+        self.assertIn(("annote", "« Ma mémoire, page 1 ». Tibo : « Non, tu te trompes : c'est mille deux cents. »"),
+                      [(j["genre"], j["txt"]) for j in self.esprit.e["journal"]])
+        # Un petit modèle répond souvent « je prends note » sans rien ranger : les mots de Tibo sont gardés quand même.
+        # Tibo écrit sans accents ni apostrophes.
+        self.modele.a_retenir = []
+        r = self.esprit.repondre("Tu te trompe encore, c est six cents souvenirs au plus.")
+        self.assertEqual((r["appris"], r["repris"], r["pages"]), ([], True, ["Ma mémoire, page 1"]))
+        self.assertEqual((page["corrections"][-1]["txt"], self.esprit.e["souvenirs"][-1]["texte"],
+                          self.esprit.e["souvenirs"][-1]["sorte"], self.esprit.e["journal"][-2]["genre"]),
+                         ("Tibo : « Tu te trompe encore, c est six cents souvenirs au plus. »",
+                          "Tibo a corrigé Liberté : « Tu te trompe encore, c est six cents souvenirs au plus. »", "lecon", "appris"))
+        # Une leçon qu'il tire lui-même plus tard, sans qu'on le reprenne et sans la page sous les yeux : elle retrouve
+        # sa page par les mots du titre. Une leçon sans rapport avec son carnet n'y va pas.
+        self.esprit.e["messages"].clear()
+        self.modele.a_retenir = [{"texte": "La mémoire de Liberté oublie d'abord les souvenirs faibles.", "sorte": "lecon",
+                                  "importance": 4}]
+        self.assertEqual(self.esprit.repondre("Au fait, une chose à savoir sur toi.")["pages"], ["Ma mémoire, page 1"])
+        self.assertNotIn("TON CARNET D'ÉLÈVE", self.modele.appels[-1][0]["content"])
+        self.modele.a_retenir = [{"texte": "Quand Tibo dit non, il vaut mieux ne pas insister.", "sorte": "lecon",
+                                  "importance": 4}]
+        self.assertEqual(self.esprit.repondre("Et une autre, pour la vie.")["pages"], [])
+        self.assertEqual(self.esprit.repondre("Ta mémoire, tu la trouves comment ?")["pages"], [])  # ni d'une question
+        self.modele.a_retenir = []
+        self.assertIsNone(self.esprit.annoter("Il faut dire bonjour."))
+        # Une correction qui reprend les mots d'une autre parle de la même chose : elle la remplace.
+        self.assertIs(self.esprit.annoter("Dans sa mémoire, Liberté oublie d'abord ses souvenirs faibles, pas les anciens."),
+                      page)
+        self.assertEqual((len(page["corrections"]), page["corrections"][-1]["txt"]),
+                         (3, "Dans sa mémoire, Liberté oublie d'abord ses souvenirs faibles, pas les anciens."))
+        # Les corrections reviennent avec la page, et comptent plus qu'elle.
+        self.esprit.repondre("Explique-moi encore ta mémoire.")
+        self.assertIn("Je peux en garder cent. CE QU'ON T'A CORRIGÉ DEPUIS SUR CETTE PAGE, à croire plutôt qu'elle : Tibo : « "
+                      "Non, tu te trompes : c'est mille deux cents. » | Tibo : « Tu te trompe encore, c est six cents souvenirs "
+                      "au plus. » | Dans sa mémoire, Liberté oublie d'abord ses souvenirs faibles, pas les anciens. Ce que tu "
+                      "ne comprends pas encore", self.modele.appels[-1][0]["content"])
+        # Une correction ramène sa page quand on reparle de ce qu'elle corrige, même sans un mot du titre. Sans mémoire
+        # par le sens, il faut trois de ses mots, et ceux qui disent seulement « tu te trompes » ne comptent pas.
+        self.assertIs(self.esprit.page_du_carnet("Six cents souvenirs, c'est beaucoup ?"), page)
+        self.assertIsNone(self.esprit.page_du_carnet("Tu as six cents disques ?"))
+        self.assertIsNone(self.esprit.page_du_carnet("Tu te trompes encore, Tibo a six chats."))
+        # Une correction ne lui fait rien réécrire : aux essais, il recopiait sa page sans la changer, ou l'abîmait.
+        avant = len(self.modele.appels)
+        self.esprit.dormir()
+        self.assertEqual(self.pages_ecrites(avant), [])
+        for n in range(3):                                          # les trois plus récentes seulement
+            self.esprit.annoter(f"Correction numéro {n} : {('lune', 'vent', 'sable')[n]}.", "memoire#1")
+        self.assertEqual([c["txt"][:20] for c in page["corrections"]],
+                         ["Correction numéro 0 ", "Correction numéro 1 ", "Correction numéro 2 "])
+
+    def test_ce_qui_compte_comme_une_correction(self):
+        page = self.premiere_page()
+        admet = {"pensee": "p", "reponse": "Ah, je me suis trompé. Merci.", "humeur": 0, "energie": 0,
+                 "mot_humeur": "attentif", "a_retenir": []}
+
+        def dire(texte, reponse=None):
+            self.modele.suite = [dict(reponse)] if reponse else []
+            r = self.esprit.repondre(texte)
+            return r["repris"], r["pages"]
+        # Sa page sous les yeux, sans « tu te trompes » : il faut qu'il reconnaisse lui-même son erreur.
+        self.esprit.repondre("Parle-moi de ta mémoire.")
+        self.assertEqual(dire("Dans ta mémoire, les souvenirs anciens ne partent pas d'abord, ce sont les plus faibles.", admet),
+                         (True, ["Ma mémoire, page 1"]))
+        self.assertEqual(page["corrections"][-1]["txt"], "Tibo : « Dans ta mémoire, les souvenirs anciens ne partent pas "
+                                                         "d'abord, ce sont les plus faibles. »")
+        self.assertEqual(dire("Et ta mémoire, tu la trouves bien faite ?", admet), (False, []))         # une question
+        self.assertEqual(dire("Ta mémoire est bien faite, je trouve, vraiment."), (False, []))          # il n'admet rien
+        self.assertEqual(dire("Ce n'est pas ça, ta mémoire : elle garde mille deux cents souvenirs."),
+                         (True, ["Ma mémoire, page 1"]))
+        # Sans page sous les yeux, un seul signe peu sûr ne suffit pas : il en faut deux.
+        self.esprit.e["messages"].clear()
+        self.assertEqual(dire("Le jazz est né à La Nouvelle-Orléans, vers 1900.", admet), (False, []))
+        self.assertEqual(dire("C'est pas correct de couper la parole aux gens."), (False, []))
+        self.assertEqual(dire("Ce n'est pas ça : le jazz est né à La Nouvelle-Orléans.", admet), (True, []))
+        # Dit en face, c'est toujours une correction, sauf si ça ne dit pas ce qui est juste.
+        self.assertEqual(dire("Tu confonds, le blues vient du delta du Mississippi."), (True, []))
+        self.assertEqual(dire("Tu te trompes."), (False, []))
+        # La même correction redite ne s'ajoute pas une seconde fois : le souvenir est renforcé.
+        nombre = len(self.esprit.e["souvenirs"])
+        self.assertEqual(dire("Tu confonds, le blues vient du delta du Mississippi."), (True, []))
+        self.assertEqual(len(self.esprit.e["souvenirs"]), nombre)
+
+    def test_une_correction_ramene_sa_page(self):
+        esprit = lib.Esprit(appel=self.modele, sens=memoire.Sens(faux_sens))
+        esprit.e["carnet"]["jardin#1"] = {"titre": "Mon jardin et mon corps, page 1", "txt": "Dans mon jardin il y a une mare.",
+                                          "question": "", "chapitre": "jardin", "n": 1, "vu": 1.0, "t": 1.0,
+                                          "corrections": [{"t": 2.0, "txt": "Tibo : « Tu te trompes, ses vinyles de jazz "
+                                                                            "tournent à 33 tours. »"}]}
+        page = esprit.e["carnet"]["jardin#1"]
+        # Avec sa mémoire par le sens : deux mots de la correction, et le sens qui est d'accord.
+        self.assertIs(esprit.page_du_carnet("Combien de tours font ses vinyles ?"), page)
+        self.assertIsNone(esprit.page_du_carnet("Mon chat a fait 33 tours sur lui-même."))      # les mots sans le sens
+        self.assertIsNone(esprit.page_du_carnet("J'aime la musique et les disques de jazz."))   # le sens sans les mots
+        self.assertIsNone(esprit.page_du_carnet("Tu te trompes, ce disque est un vinyle."))
+        # Une correction sur le même sujet rejoint cette page et y remplace l'ancienne. Une autre s'y ajoute.
+        self.assertIs(esprit.annoter("Certains vinyles de jazz de Tibo tournent à 33 tours, d'autres à 45."), page)
+        self.assertEqual([c["txt"] for c in page["corrections"]],
+                         ["Certains vinyles de jazz de Tibo tournent à 33 tours, d'autres à 45."])
+        self.assertIs(esprit.annoter("La mare de son jardin n'est pas salée.", "jardin#1"), page)
+        self.assertEqual(len(page["corrections"]), 2)
+
+    def test_carnet_deux_pages_par_nuit_et_ses_lectures(self):
+        for i in range(8):                                  # huit études d'un coup dans le même chapitre
+            self.etudier(f"liberte_jardin.py:morceau_{i}", f"Étude numéro {i} sur mon jardin dessiné.")
+        self.etudier("liberte.py:Esprit.dormir#1", "La nuit je range ma journée.")
+        ancienne = self.etudier("liberte.py:Esprit.vivre", "Mes humeurs reviennent au calme avec le temps.")
+        del ancienne["morceau"]                             # une étude d'avant son carnet : retrouvée par son heure
+        self.esprit.e["creations"].append({"t": lib.instant(), "activite": "lire", "lieu": "mare", "titre": "Le flipper",
+                                           "txt": "Un flipper fait rouler une bille d'acier.", "document": "flipper.txt"})
+        self.esprit.e["creations"].append({"t": lib.instant(), "activite": "penser", "lieu": "mare", "titre": "La mare",
+                                           "txt": "Elle est calme."})
+        self.esprit.dormir()
+        demandes = self.pages_ecrites()
+        self.assertEqual(len(demandes), lib.PAGES_PAR_NUIT)                 # pas tout d'un coup
+        self.assertIn("« Mon jardin et mon corps »", demandes[0])           # le chapitre où il a le plus à écrire
+        self.assertIn("Étude numéro 5", demandes[0])
+        self.assertNotIn("Étude numéro 6", demandes[0])                     # six études par page
+        avant = len(self.modele.appels)
+        self.esprit.dormir()
+        demandes = self.pages_ecrites(avant)
+        self.assertEqual(len(demandes), lib.PAGES_PAR_NUIT)
+        self.assertIn("Étude numéro 6", demandes[0])                        # la suite du jardin fait la page suivante
+        self.assertNotIn("Étude numéro 5", demandes[0])
+        avant = len(self.modele.appels)
+        self.esprit.dormir()
+        self.esprit.dormir()
+        self.assertEqual(set(self.esprit.e["carnet"]), {"jardin#1", "jardin#2", "sommeil#1", "humeurs#1", "doc:flipper.txt#1"})
+        lecture = self.esprit.e["carnet"]["doc:flipper.txt#1"]
+        self.assertEqual((lecture["titre"], lecture["chapitre"]), ("Ma lecture de « flipper.txt », page 1", "doc:flipper.txt"))
+        self.assertIn("tu y écris une page sur ta lecture de « flipper.txt ». Ce texte a été écrit par quelqu'un d'autre",
+                      "\n".join(self.pages_ecrites(avant)))
+        self.assertIn("- Le flipper : Un flipper fait rouler", "\n".join(self.pages_ecrites(avant)))
+        self.assertIs(self.esprit.page_du_carnet("Parle-moi du flipper."), lecture)
+        # Seul, une page de son carnet peut lui revenir sous les yeux, à la place d'un morceau ou d'un passage.
+        self.esprit.annoter("Le jardin de Liberté a aussi une mare.", "jardin#1")
+        self.esprit.hasard = HasardChoisi(.9)
+        self.esprit.vivre_seul()
+        demande = self.modele.appels[-1]
+        self.assertIn("UNE PAGE DE TON CARNET D'ÉLÈVE, « Mon jardin et mon corps, page 1 », écrite par toi", demande[-1]["content"])
+        self.assertIn("Ce qu'on t'y a corrigé depuis, à croire plutôt qu'elle : Le jardin de Liberté a aussi une mare.\n"
+                      "Ce que tu n'y comprenais pas encore : Qui a choisi l'ordre de mes valeurs ?\nTu peux y repenser, "
+                      "garder une question pour Tibo (activite = questionner), ou proposer", demande[-1]["content"])
+        self.assertIn("(activite = proposer)", demande[-1]["content"])
+        self.assertNotIn("UN MORCEAU DE TON PROPRE PROGRAMME", demande[-1]["content"])
+        self.assertNotIn("TON CARNET D'ÉLÈVE, «", demande[0]["content"])
+        self.esprit.hasard = HasardChoisi()                 # devant un morceau de son programme, pas de page en plus
+        self.esprit.vivre_seul()
+        demande = self.modele.appels[-1]
+        self.assertIn("UN MORCEAU DE TON PROPRE PROGRAMME", demande[-1]["content"])
+        self.assertNotIn("CARNET D'ÉLÈVE,", demande[-1]["content"] + demande[0]["content"])
+        # S'il se perd en écrivant une page, la nuit continue et la page attendra.
+        self.etudier("liberte.py:Esprit.retenir", "Je range chaque souvenir avec une force.")
+        self.modele.suite = ["", ""]
+        self.esprit.dormir()
+        self.assertNotIn("memoire#1", self.esprit.e["carnet"])
+        self.esprit.dormir()
+        self.assertIn("memoire#1", self.esprit.e["carnet"])
+        # Son carnet ne grossit pas sans fin : il garde ses pages les plus récentes.
+        with patch.object(lib, "PAGES_MAX", 3):
+            self.etudier("liberte.py:Esprit.oublier", "Je peux oublier un souvenir.")
+            self.esprit.dormir()
+        self.assertEqual(set(self.esprit.e["carnet"]), {"doc:flipper.txt#1", "memoire#1", "memoire#2"})
+
     def test_lecons_et_nouvelles(self):
         with tempfile.TemporaryDirectory() as d:
             maison = lib.Maison(Path(d) / "L")
             donnees = ecole.donner_lecons(maison.bibliotheque(), [])
             self.assertEqual(donnees, [ident for ident, _, _ in ecole.LECONS])
             livres = outils.Bibliotheque(maison.chemin)
-            self.assertEqual(len(livres.noms()), 3)         # sa bibliothèque les voit et sait les lire
+            self.assertEqual(len(livres.noms()), len(ecole.LECONS))     # sa bibliothèque les voit et sait les lire
             self.assertTrue(all(livres.morceaux(f) for f in livres.documents()))
             self.assertIn("C'est la fonction « dormir »", livres.documents()[0].read_text(encoding="utf-8"))
             eleve = lib.Esprit(appel=self.modele, maison=maison.chemin)
             self.assertTrue(eleve.lire("la recette du pain d'épices").endswith("« code » te montre ton programme."))
             livres.documents()[0].unlink()                  # Tibo retire une leçon : elle ne revient pas
             self.assertEqual(ecole.donner_lecons(maison.bibliotheque(), donnees), donnees)
-            self.assertEqual(len(livres.noms()), 2)
+            self.assertEqual(len(livres.noms()), len(ecole.LECONS) - 1)
+            # Une mémoire de la version d'avant a déjà ses trois premières leçons : elle ne reçoit que les nouvelles.
+            ancien = lib.Maison(Path(d) / "Ancien")
+            self.assertEqual(ecole.donner_lecons(ancien.bibliotheque(), ["lecon_1", "lecon_2", "lecon_3"])[3:],
+                             ["lecon_4", "lecon_5"])
+            self.assertEqual(sorted(f.name[:7] for f in ancien.bibliotheque().iterdir()), ["Leçon 4", "Leçon 5"])
         self.assertEqual(ecole.nouvelles(ecole.VERSION), "")
         self.assertIn("Tu vas à l'école", ecole.nouvelles(186))
-        self.assertNotIn("pas à pas", ecole.nouvelles(186))
-        self.assertIn("pas à pas", ecole.nouvelles(185))
+        self.assertNotIn("par leur sens", ecole.nouvelles(186))
+        self.assertIn("par leur sens", ecole.nouvelles(185))
+        self.assertIn("carnet d'élève", ecole.nouvelles(187))
+        self.assertNotIn("Tu vas à l'école", ecole.nouvelles(187))
         self.assertEqual(max(ecole.NOUVEAUTES), ecole.VERSION)
+        # La leçon 5 lit une vraie fonction de son programme : elle doit rester vraie si la fonction change.
+        lecon = next(texte for ident, _, texte in ecole.LECONS if ident == "lecon_5")
+        source = inspect.getsource(lib.court)
+        self.assertIn(source.strip(), lecon)
+        self.assertEqual((lib.court("bonjour le monde", 8), lib.court("abc", 3)), ("bonjour…", "abc"))
+        self.assertIn('court("bonjour le monde", 8)', lecon)
+        self.assertIn("« bonjour… »", lecon)
 
 
 class FauxOllama(BaseHTTPRequestHandler):
@@ -774,7 +1111,7 @@ class LiberteOngletTests(unittest.TestCase):
             attendre(lambda: not tab.tache)
             self.assertIn("[Claude t'écrit]", modele.appels[0][-1]["content"])
             self.assertNotIn("mis à jour", modele.appels[0][-1]["content"])       # il naît avec son école
-            self.assertEqual(len(list((tab.maison.chemin / "bibliothèque").glob("Leçon *.txt"))), 3)
+            self.assertEqual(len(list((tab.maison.chemin / "bibliothèque").glob("Leçon *.txt"))), len(ecole.LECONS))
             self.assertEqual(tab.esprit.e["version_code"], ecole.VERSION)
             tab.dire.setText("<b>Salut</b>")
             tab.envoyer()
@@ -803,8 +1140,32 @@ class LiberteOngletTests(unittest.TestCase):
             tab.esprit.proposer("Je voudrais pouvoir relire mes anciens rêves quand je suis seul.")
             tab.panneau.setCurrentIndex(2)
             self.assertIn("Ses propositions de mise à jour", tab.creations.toPlainText())
+            self.assertNotIn("Son carnet d’élève", tab.lui.toPlainText())
+            tab.esprit.e["etudes"]["liberte.py:Esprit.dormir#1"] = lib.instant()
+            tab.esprit.e["carnet"]["sommeil#1"] = {
+                "titre": "Mon sommeil, page 1", "txt": "La nuit, je range <ma> journée.", "question": "Pourquoi je rêve ?",
+                "chapitre": "sommeil", "n": 1, "t": lib.instant(), "vu": 0, "corrections": []}
+            tab.esprit.annoter("Liberté trie aussi ses souvenirs <la nuit>.", "sommeil#1")
+            tab.apres_parole(["Liberté trie ses souvenirs."], [], ["Mon sommeil, page 1"], True)
+            self.assertEqual(tab.recit.text(), "Il a retenu : Liberté trie ses souvenirs. Correction notée dans son carnet, "
+                                               "page « Mon sommeil, page 1 ». Vos mots sont gardés tels quels dans sa mémoire.")
+            tab.panneau.setCurrentIndex(0)
+            tab.panneau.setCurrentIndex(3)
+            vu = tab.lui.toPlainText()
+            for attendu in ("Son carnet d’élève", "Mon sommeil, page 1 (1 morceau étudié sur ", "La nuit, je range <ma> journée.",
+                            f"Corrigé le {datetime.now():%d/%m} : Liberté trie aussi ses souvenirs <la nuit>.",
+                            "Il se demande encore : Pourquoi je rêve ?", "Sa page est dans son dossier, fichier carnet.txt"):
+                self.assertIn(attendu, vu)
+            tab.ouvrir_reglages()
+            attendre(lambda: "carnet et fait" in tab.reglages.ecole_note.text())
+            self.assertIn("écrit 1 page de son carnet et fait 1 proposition", tab.reglages.ecole_note.text())
+            tab.sauver()                                            # son carnet arrive dans son dossier
+            tab.reglages.montrer_ecole()
+            self.assertTrue(tab.reglages.carnet.isEnabled() and tab.reglages.propositions.isEnabled())
+            tab.reglages.close()
             tab.shutdown()
             self.assertIn("anciens rêves", (tab.maison.chemin / "propositions.txt").read_text(encoding="utf-8"))
+            self.assertIn("La nuit, je range <ma> journée.", (tab.maison.chemin / "carnet.txt").read_text(encoding="utf-8"))
             suite = LiberteTab(tab.maison)
             suite.reveiller()
             attendre(lambda: not suite.tache)

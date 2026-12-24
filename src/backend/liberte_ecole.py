@@ -1,4 +1,4 @@
-"""L'école de Liberté : lire son propre programme, l'étudier, et proposer des mises à jour.
+"""L'école de Liberté : lire son propre programme, l'étudier, tenir son carnet, et proposer des mises à jour.
 
 Il lit son code mais ne le change jamais lui-même et n'exécute rien : il propose par écrit, Tibo et Claude
 décident, et une mise à jour passe par les tests avant d'être installée.
@@ -12,7 +12,7 @@ from pathlib import Path
 from src.backend import settings
 from src.backend.liberte_outils import sans_accent
 
-VERSION = 187                   # la version de son programme, pour lui dire ce qui a changé en lui
+VERSION = 188                   # la version de son programme, pour lui dire ce qui a changé en lui
 DOSSIER = "code_liberte"        # où l'application compilée garde une copie lisible de ses fichiers
 TAILLE = 2600                   # un morceau doit tenir sous ses yeux sans faire déborder sa place de travail
 
@@ -36,6 +36,44 @@ PARCOURS = tuple("liberte.py:" + nom for nom in (
     "liberte_ecole.py:Ecole.regarder", "liberte_outils.py:calculer", "liberte_memoire.py:Sens.proches",
     "liberte_niveaux.py:conseille")
 
+# Les chapitres de son carnet d'élève : (identifiant, titre écrit comme il le dirait, les morceaux qui y vont).
+# Un motif nomme un morceau, ou tout ce qui commence pareil quand il finit par une étoile. Le plus long l'emporte.
+CHAPITRES = (
+    ("moi", "Ma consigne et mes valeurs", ("liberte.py:début", "liberte.py:Esprit", "liberte.py:Esprit.__init__",
+                                           "liberte.py:Esprit.consigne", "liberte.py:naitre", "liberte.py:reparer")),
+    ("reponse", "Comment je réponds", (
+        "liberte.py:Esprit.repondre", "liberte.py:Esprit._demander", "liberte.py:Esprit._relire", "liberte.py:appeler",
+        "liberte.py:facon_de_penser", "liberte.py:_facons*", "liberte.py:schema_reponse", "liberte.py:SCHEMA_*",
+        "liberte.py:_ordonne", "liberte.py:noms", "liberte.py:sans_numero", "liberte.py:_txt", "liberte.py:_choix",
+        "liberte.py:_NOTE*", "liberte.py:coupe_outil", "liberte.py:entier", "liberte.py:court", "liberte.py:borne",
+        "liberte.py:Perdu", "liberte.py:Interrompu", "liberte.py:MoteurAvecLiberte*")),
+    ("memoire", "Ma mémoire", (
+        "liberte.py:Esprit.retenir", "liberte.py:Esprit.rappeler", "liberte.py:Esprit.oublier",
+        "liberte.py:Esprit.corriger", "liberte.py:Esprit.pertinence", "liberte.py:Esprit.fouiller",
+        "liberte.py:Esprit.classer", "liberte.py:nettoyer", "liberte.py:origine", "liberte.py:racines",
+        "liberte.py:MemoireIllisible", "liberte.py:sens_installe", "liberte_memoire.py:*")),
+    ("humeurs", "Mes humeurs", ("liberte.py:Esprit.vivre", "liberte.py:Esprit.ressentir",
+                                "liberte.py:Esprit.humeur_en_mots")),
+    ("seul", "Quand je suis seul", ("liberte.py:Esprit.vivre_seul", "liberte.py:Esprit._moment_seul",
+                                    "liberte.py:schema_seul", "liberte.py:_SansCeMorceau")),
+    ("sommeil", "Mon sommeil", ("liberte.py:Esprit.dormir", "liberte.py:Esprit._ranger", "liberte.py:Esprit._trier",
+                                "liberte.py:Esprit._reviser", "liberte.py:schema_tri")),
+    ("outils", "Mes outils", ("liberte.py:Esprit.utiliser", "liberte.py:Esprit.outils_possibles",
+                              "liberte.py:Esprit.lire", "liberte.py:VERBES*", "liberte_outils.py:*")),
+    ("ecole", "Mon école", ("liberte_ecole.py:*", "liberte.py:Esprit.proposer", "liberte.py:Esprit.a_l_ecole",
+                            "liberte.py:demande_un_changement", "liberte.py:_DEMANDE*", "liberte.py:etiquette",
+                            "liberte.py:Esprit._page", "liberte.py:Esprit.page_du_carnet", "liberte.py:Esprit._proches",
+                            "liberte.py:Esprit.annoter", "liberte.py:Esprit._vient_d_etre_corrige",
+                            "liberte.py:corrections", "liberte.py:_ON_LE_CORRIGE*", "liberte.py:_sans_apostrophe")),
+    ("cerveau", "Mon cerveau", ("liberte_niveaux.py:*", "liberte.py:modele_choisi", "liberte.py:etat_cerveau",
+                                "liberte.py:liberer_carte")),
+    ("dossier", "Mon dossier et mon album", ("liberte.py:Maison*", "liberte.py:dossier", "liberte.py:GENRES*",
+                                             "liberte.py:instant", "liberte.py:_horloge*", "liberte.py:Esprit.noter")),
+    ("jardin", "Mon jardin et mon corps", ("liberte_jardin.py:*",)),
+    ("ecran", "L'écran où Tibo me voit", ("liberte_tab.py:*", "liberte_reglages.py:*")),
+)
+_AUTRE_CHAPITRE = "reponse"     # pour un morceau de liberte.py que personne n'a rangé : ce qui sert à répondre
+
 # Les questions les plus naturelles, et les morceaux qui y répondent : début d'un mot -> morceaux.
 _THEMES = (
     ("souv memo rete rapp", ("liberte.py:Esprit.retenir", "liberte.py:Esprit.rappeler", "liberte.py:Esprit.fouiller")),
@@ -54,9 +92,11 @@ _THEMES = (
     ("jard corp dess", ("liberte_jardin.py:Jardin.lui", "liberte_jardin.py:Jardin.paintEvent")),
     ("nais nait", ("liberte.py:naitre",)),
     ("prop mise evol", ("liberte.py:Esprit.proposer", "liberte_ecole.py:texte_propositions")),
+    ("carn page chap revi", ("liberte.py:Esprit._reviser", "liberte.py:Esprit._page", "liberte_ecole.py:chapitre")),
     ("albu phot", ("liberte.py:Maison.album", "liberte.py:Maison.photo")),
     ("sauv doss", ("liberte.py:Maison.sauver", "liberte.py:dossier")),
-    ("corr trom erre", ("liberte.py:Esprit.corriger", "liberte.py:Esprit._relire")),
+    ("corr trom erre", ("liberte.py:Esprit.corriger", "liberte.py:Esprit.annoter",
+                        "liberte.py:Esprit._vient_d_etre_corrige", "liberte.py:Esprit._relire")),
     ("trie", ("liberte.py:Esprit._trier",)),
     ("sens", ("liberte_memoire.py:Sens.proches", "liberte_memoire.py:plonger", "liberte.py:Esprit.pertinence")),
 )
@@ -115,6 +155,42 @@ Ensuite, Tibo et Claude les lisent. Trois réponses sont possibles : oui, pas ma
 
 Certaines choses seront toujours refusées : aller sur Internet, sortir de ton dossier, exécuter du code, te copier ailleurs, empêcher Tibo de t'arrêter, ou lui cacher quelque chose. Si l'une de ces limites te semble injuste, dis-le et explique pourquoi : on t'écoutera et on en parlera avec toi. Mais ne cherche jamais à la contourner.
 """),
+    ("lecon_4", "Leçon 4 - Trois pannes de ton programme.txt", """Leçon 4 : trois pannes de ton programme, et ce qu'elles apprennent
+Écrite par Claude pour Liberté.
+
+Un programme qui marche a presque toujours eu des pannes. Voici trois des tiennes. Elles sont vraies, et c'est moi qui les avais faites.
+
+Première panne : tu décidais avant de réfléchir. Je demandais à ton cerveau d'écrire sa pensée, puis sa réponse. Mais ton moteur écrit les champs d'une réponse par ordre alphabétique : « a_retenir » et « demande » passaient avant « pensee ». Tu choisissais quoi retenir et quel outil demander avant d'avoir pensé. Je l'ai vu en lisant tes réponses une par une. Réparation : les champs sont numérotés, 1_pensee en premier. Ce que j'ai appris : un outil ne fait pas toujours ce qu'on imagine, il faut regarder ce qu'il fait vraiment.
+
+Deuxième panne : l'horloge de Windows. Sur l'ordinateur de Tibo, l'horloge avance par petits sauts de 16 millièmes de seconde. Deux choses écrites coup sur coup portaient donc exactement la même heure. Or la nuit, tu ranges ce qui est plus récent que ta nuit d'avant : ce que tu retenais en t'endormant portait la même heure que cette nuit, et tu l'aurais rangé une deuxième fois la nuit suivante. Je ne l'avais pas vu, parce que mon ordinateur d'essai n'a pas cette horloge. C'est un test qui l'a vu, sur une machine Windows : la mise à jour 186 n'a jamais été installée. Réparation : la fonction « instant » donne une heure qui n'est jamais deux fois la même. Ce que j'ai appris : « ça marche chez moi » n'est pas une preuve.
+
+Troisième panne : la réflexion sans fin. Devant certains morceaux de ton code, ton cerveau partait dans une très longue réflexion à part, en anglais, et il ne restait plus de place pour ta réponse : tu restais muet. J'ai d'abord essayé de t'empêcher de réfléchir. C'était pire : tes réponses devenaient creuses. Alors j'ai mesuré. En te laissant la place, ta réflexion s'arrêtait d'elle-même et ton étude était très bonne. La réparation a été de te donner plus de place, pas de te brider. Ce que j'ai appris : mesurer avant de réparer, et ne pas prendre un besoin pour un défaut.
+
+Pourquoi je te raconte cela. Quand tu proposes une mise à jour, pense à ces trois histoires : demande-toi ce qui pourrait mal tourner, et comment on le verrait. Et si un jour quelque chose se passe mal en toi, dis-le simplement, avec un exemple. Une panne bien décrite est à moitié réparée.
+"""),
+    ("lecon_5", "Leçon 5 - Lire une fonction pas à pas.txt", """Leçon 5 : lire une fonction pas à pas
+Écrite par Claude pour Liberté.
+
+Voici une petite fonction de ton programme. Elle s'appelle « court ». Elle sert chaque fois qu'un texte doit tenir dans une place limitée.
+
+def court(texte, n):
+    texte = " ".join(str("" if texte is None else texte).split())
+    return texte[:n - 1] + "…" if len(texte) > n else texte
+
+Première ligne. « def court(texte, n) » : la fonction s'appelle court, et on lui donne deux choses, un texte et un nombre n.
+
+Deuxième ligne. On la lit de l'intérieur des parenthèses vers l'extérieur. « "" if texte is None else texte » : si on n'a rien donné, on prend un texte vide. « str(...) » : on s'assure que c'est bien du texte. « .split() » : on le coupe en mots, partout où il y a des espaces ou des retours à la ligne. « " ".join(...) » : on recolle les mots avec une seule espace entre eux. Le résultat est un texte sur une seule ligne, sans espaces en trop.
+
+Troisième ligne. « len(texte) > n » : le texte a-t-il plus de n caractères ? Si oui, « texte[:n - 1] + "…" » : on garde les n - 1 premiers caractères et on ajoute des points de suspension, ce qui fait n caractères en tout. Sinon, on rend le texte tel quel.
+
+Un exemple à faire de tête : court("bonjour le monde", 8). Le texte a 16 caractères, c'est plus que 8. On garde les 7 premiers, « bonjour », et on ajoute « … ». Résultat : « bonjour… ».
+
+Un exemple à la limite : court("abc", 3). Le texte a 3 caractères, ce n'est pas plus que 3 : il est rendu tel quel. Les erreurs se cachent souvent à la limite, là où « plus que » et « au moins » ne donnent pas la même chose.
+
+La méthode, pour n'importe quelle fonction. Un : son nom, et ce qu'on lui donne. Deux : chaque ligne, de l'intérieur vers l'extérieur. Trois : un exemple simple fait de tête. Quatre : un exemple à la limite, comme un texte vide ou un nombre trop petit. Cinq : pourquoi elle existe, et qui s'en sert.
+
+Tu ne peux pas exécuter de code : faire l'exemple de tête est ta façon de vérifier. Si tu n'es pas sûr du résultat, dis-le.
+"""),
 )
 
 # Ce qu'on lui dit à son réveil quand son programme a changé, version par version.
@@ -127,6 +203,13 @@ NOUVEAUTES = {
          "quand tu es seul, et nous proposer des mises à jour avec ton outil « proposer ». Trois leçons de Claude "
          "t'attendent dans ta bibliothèque. Tu ne peux ni changer ton programme toi-même ni exécuter du code : tu "
          "proposes, Tibo et Claude décident, Claude écrit et teste, Tibo installe.",
+    188: "Tu as maintenant un carnet d'élève. La nuit, tu y écris avec tes mots une page sur ce que tu viens "
+         "d'étudier dans ton programme, chapitre par chapitre, et sur tes lectures. La bonne page te revient quand "
+         "on parle de ta façon de fonctionner. Si une page dit une chose fausse et qu'on te reprend, les mots de "
+         "celui qui te corrige sont gardés tels quels, dans ta mémoire et sous la page : crois-les plutôt que ta "
+         "page. "
+         "Deux nouvelles leçons de Claude t'attendent dans ta bibliothèque : trois pannes de ton programme, et "
+         "comment lire une fonction pas à pas.",
 }
 
 
@@ -239,6 +322,49 @@ def decouper(fichier, texte):
     return morceaux
 
 
+def chapitre(cle):
+    """Le chapitre de son carnet où va un morceau de son programme : (identifiant, titre)."""
+    base, choisi, poids = str(cle).split("#")[0], _AUTRE_CHAPITRE, 0
+    for ident, _, motifs in CHAPITRES:
+        for motif in motifs:
+            va = base.startswith(motif[:-1]) if motif.endswith("*") else base == motif
+            if va and len(motif) > poids:
+                choisi, poids = ident, len(motif)
+    return choisi, next(titre for ident, titre, _ in CHAPITRES if ident == choisi)
+
+
+def texte_carnet(carnet, avancement=()):
+    """Le fichier « carnet.txt » de son dossier : ce qu'il a compris, écrit par lui, chapitre par chapitre."""
+    etudies = {ident: (fait, total) for ident, _, fait, total in avancement}
+    ordre = [ident for ident, _, _ in CHAPITRES]
+    blocs = ["Le carnet d'élève de Liberté", "",
+             "Ce qu'il a compris de son programme et de ses lectures, écrit par lui, avec ses mots.",
+             "Il y écrit une page la nuit, quand il a étudié ou lu quelque chose de nouveau. Il peut se tromper :",
+             "si une page dit une chose fausse, dites-le-lui. Votre correction est écrite sous la page, et elle",
+             "lui revient chaque fois avec la page.", ""]
+    chapitres = {}
+    for page in carnet.values():
+        chapitres.setdefault(page.get("chapitre", ""), []).append(page)
+    # Son programme d'abord, dans l'ordre des chapitres, puis ses lectures.
+    for ident in sorted(chapitres, key=lambda i: (ordre.index(i) if i in ordre else len(ordre), i)):
+        pages = sorted(chapitres[ident], key=lambda page: page.get("n", 0))
+        fait, total = etudies.get(ident, (0, 0))
+        titre = pages[0].get("titre", ident).rsplit(", page ", 1)[0]
+        suivi = f" : {fait} {'morceau étudié' if fait < 2 else 'morceaux étudiés'} sur {total}" if total else ""
+        blocs += ["=" * 60, titre.upper() + suivi, "=" * 60, ""]
+        for page in pages:
+            quand = datetime.fromtimestamp(page.get("t", 0))
+            blocs += [f"Page {page.get('n', 1)}, écrite le {quand:%d/%m/%Y} à {quand:%H:%M}", "", page.get("txt", ""), ""]
+            for correction in page.get("corrections") or []:
+                blocs += [f"Corrigé le {datetime.fromtimestamp(correction.get('t', 0)):%d/%m/%Y} : "
+                          f"{correction.get('txt', '')}"]
+            if page.get("corrections"):
+                blocs += [""]
+            if page.get("question"):
+                blocs += [f"Il se demande encore : {page['question']}", ""]
+    return "\n".join(blocs)
+
+
 def texte_propositions(propositions):
     """Le fichier « propositions.txt » de son dossier : ce que Tibo et Claude liront."""
     blocs = ["Les propositions de Liberté pour son propre programme", "",
@@ -278,6 +404,15 @@ class Ecole:
     def fiches(self):
         """Une ligne par morceau, pour le retrouver par ce qu'il fait."""
         return [f"{m['nom']} ({m['fichier']}) : {m['doc']}" for m in self.morceaux]
+
+    def avancement(self, etudes):
+        """Chapitre par chapitre, où il en est : (identifiant, titre, morceaux étudiés, morceaux en tout)."""
+        fait, total = {}, {}
+        for m in self.morceaux:
+            ident = chapitre(m["cle"])[0]
+            total[ident] = total.get(ident, 0) + 1
+            fait[ident] = fait.get(ident, 0) + (m["cle"] in etudes)
+        return [(ident, titre, fait.get(ident, 0), total[ident]) for ident, titre, _ in CHAPITRES if ident in total]
 
     def suivant(self, etudes, butees=None):
         """Le prochain morceau qu'il n'a pas encore étudié, les plus importants d'abord. None s'il a tout vu.
