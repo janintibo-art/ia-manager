@@ -31,6 +31,24 @@ def sans_accent(texte):
     return "".join(c for c in plat if not unicodedata.combining(c))
 
 
+def lisible(octets):
+    """Le texte d'un fichier qu'on lui donne, quel que soit l'encodage dans lequel un éditeur de Windows l'a écrit."""
+    if octets[:2] in (b"\xff\xfe", b"\xfe\xff"):        # le « Unicode » du Bloc-notes, annoncé par ses deux octets
+        try:
+            return octets.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return octets.decode("utf-8-sig")
+    except UnicodeDecodeError as erreur:
+        if erreur.start >= len(octets) - 3:             # une lettre coupée à la fin d'un fichier lu en partie
+            return octets[:erreur.start].decode("utf-8-sig", "replace")
+    try:
+        return octets.decode("cp1252")                  # l'ancien encodage de Windows, encore courant en français
+    except UnicodeDecodeError:
+        return octets.decode("latin-1")
+
+
 # ---------------------------------------------------------------- calculer
 _OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
                ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
@@ -240,8 +258,7 @@ class Bibliotheque:
                 from src.backend.attachments import docx_text
                 texte = docx_text(fichier)
             else:
-                from src.backend.attachments import _decode
-                texte = _decode(fichier.read_bytes()[:2_000_000])
+                texte = lisible(fichier.read_bytes()[:2_000_000])
         except Exception:
             return []
         morceaux = decouper(texte)[:self.MAX_MORCEAUX]

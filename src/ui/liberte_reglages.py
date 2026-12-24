@@ -1,5 +1,5 @@
 """Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa
-bibliothèque et son école."""
+bibliothèque, son école et le dossier qu'il peut créer lui-même."""
 from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
@@ -108,6 +108,20 @@ class ReglagesLiberte(QDialog):
         self.ecole_case.setChecked(ecole.active())
         self.ecole_case.toggled.connect(self.choisir_ecole)
         racine.addWidget(self.ecole_case)
+
+        titre("Son dossier à lui")
+        self.rangement_note = note()
+        self.rangement_case = QCheckBox("Il peut créer un dossier à lui et y ranger ce qu’il veut")
+        self.rangement_case.setChecked(settings.get("liberte_rangement") != "non")
+        self.rangement_case.toggled.connect(self.choisir_rangement)
+        self.a_lui = QPushButton("Ouvrir ce dossier")
+        self.a_lui.setToolTip("Le dossier qu’il a créé lui-même, avec ce qu’il y a rangé")
+        self.a_lui.clicked.connect(self.ouvrir_rangement)
+        rang = QHBoxLayout()            # son bouton est ici : le rang du bas n'a de place que pour trois
+        rang.addWidget(self.rangement_case)
+        rang.addStretch(1)
+        rang.addWidget(self.a_lui)
+        racine.addLayout(rang)
         racine.addStretch(1)
         self.pied = QWidget()
         rang = QHBoxLayout(self.pied)
@@ -128,6 +142,7 @@ class ReglagesLiberte(QDialog):
         cadre.addWidget(self.pied)
         self.montrer_reflexion()
         self.montrer_ecole()
+        self.montrer_rangement()
 
     # ---------------------------------------------------------------- ce que le PC permet
     def showEvent(self, event):
@@ -166,6 +181,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_sens()
         self.montrer_livres()
         self.montrer_ecole()
+        self.montrer_rangement()
         self.agrandir()
 
     def agrandir(self):
@@ -322,6 +338,35 @@ class ReglagesLiberte(QDialog):
             + ou_il_en_est)
         self.propositions.setEnabled((self.maison.chemin / "propositions.txt").exists())
         self.carnet.setEnabled((self.maison.chemin / "carnet.txt").exists())
+
+    def rangement(self):
+        """Le dossier qu'il a créé lui-même : (son chemin, combien de textes), ou (None, 0). D'après sa mémoire s'il
+        est réveillé, sinon d'après le mot que son programme laisse dans ce dossier."""
+        e = self.etat()
+        etat = (e.get("rangement") or {}) if e else {"nom": lib.rangement.retrouver(self.maison.chemin)}
+        a_lui = lib.rangement.Rangement(self.maison.chemin, etat if isinstance(etat, dict) else {})
+        racine = a_lui.racine()
+        return (racine, len(a_lui.textes())) if racine is not None and racine.is_dir() else (None, 0)
+
+    def montrer_rangement(self):
+        racine, textes = self.rangement()
+        ou_il_en_est = (" Il ne l’a pas encore créé : c’est lui qui décide quand." if racine is None else
+                        f" Il l’a appelé « {racine.name} » et y a rangé "
+                        f"{'un texte' if textes == 1 else f'{textes} textes' if textes else 'encore rien'}.")
+        self.rangement_note.setText(
+            "Un dossier qu’il crée lui-même, à l’intérieur du sien. Il choisit son nom et y garde les textes qu’il "
+            "veut, sans que rien s’y efface. Il n’y écrit que du texte, rien n’en sort, et vous pouvez tout lire."
+            + (ou_il_en_est if self.etat() or racine is not None else ""))
+        self.a_lui.setEnabled(racine is not None)
+
+    def choisir_rangement(self, ouvert):
+        settings.set("liberte_rangement", "" if ouvert else "non")
+        self.change.emit(False)
+
+    def ouvrir_rangement(self):
+        racine, _ = self.rangement()
+        if racine is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(racine)))
 
     def choisir_ecole(self, ouverte):
         settings.set("liberte_ecole", "" if ouverte else "non")

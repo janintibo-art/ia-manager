@@ -159,7 +159,8 @@ class LiberteTab(QWidget):
         album.setToolTip("Ses photos, ses premiers mots, ses créations et ses rêves")
         album.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "album.html"))))
         reglages = QPushButton("Réglages")
-        reglages.setToolTip("La taille de son cerveau selon ce PC, sa façon de réfléchir, sa mémoire, sa bibliothèque")
+        reglages.setToolTip("La taille de son cerveau selon ce PC, sa façon de réfléchir, sa mémoire, sa bibliothèque, "
+                            "son école, son dossier à lui")
         reglages.clicked.connect(self.ouvrir_reglages)
         for w in (self.nuit, self.stop, album, ouvrir, reglages, self.voir):
             actions.addWidget(w)
@@ -382,15 +383,26 @@ class LiberteTab(QWidget):
                     self.esprit.e["lettre"] = courrier["lettre"]
                 if courrier.get("version"):
                     self.esprit.e["version_code"] = ecole.VERSION
-            self.apres_parole(r["appris"], r["corriges"], r["pages"], r["repris"])
+            self.apres_parole(r["appris"], r["corriges"], r["pages"], r["repris"], r["rangement"])
         self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi), suite)
 
-    def apres_parole(self, appris=(), corriges=(), pages=(), repris=False):
+    # Ce qu'il vient de faire dans le dossier qu'il a créé lui-même, tel qu'on le dit sous la conversation.
+    A_LUI = {"cree": "Il vient de créer un dossier à lui : « {nom} ».",
+             "range": "Il a rangé « {nom} » dans son dossier à lui.",
+             "suite": "Il a continué « {nom} » dans son dossier à lui.",
+             "jete": "Il a jeté « {nom} » : ce texte reste dans la corbeille de son dossier."}
+
+    def apres_parole(self, appris=(), corriges=(), pages=(), repris=False, rangement=()):
         e = self.esprit.e
         self.jardin.bulle = ""
         if e["valence"] > .4:
             self.jardin.joie = .8
-        recit = [*(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
+        if rangement:
+            self.jardin.aller_vers("coffre")
+        if any(f["fait"] == "cree" for f in rangement):
+            self.photo("son dossier")           # une grande étape : elle va dans l'album
+        recit = [*(self.A_LUI[f["fait"]].format(nom=f["nom"]) for f in rangement),
+                 *(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
                  *(f"Correction notée dans son carnet, page « {titre} »." for titre in pages),
                  *(["Vos mots sont gardés tels quels dans sa mémoire."] * bool(repris))]
         self.recit.setText(" ".join(recit) or f"Son humeur : {e['mot']}.")
@@ -408,8 +420,14 @@ class LiberteTab(QWidget):
         self.recit.setText("Il pense à quelque chose…")
 
         def suite(c):
-            self.jardin.aller_vers(c["lieu"])
             self.jardin.bulle = "?" if c["activite"] == "questionner" else ""
+            if c["activite"] == "ranger":       # le dossier qu'il a créé lui-même : son coffre, dans le jardin
+                self.jardin.aller_vers("coffre")
+                if c.get("fait") == "cree":
+                    self.photo("son dossier")
+                self.recit.setText(self.A_LUI[c.get("fait") or "range"].format(nom=c["titre"]))
+                return
+            self.jardin.aller_vers(c["lieu"])
             geste = {"lire": "il a lu", "projet": "son projet", "etudier": "il a étudié son programme",
                      "proposer": "il propose une mise à jour"}.get(c["activite"])
             self.recit.setText(f"Près {LIEUX[c['lieu']][2]}, {geste} : {c['titre']}." if geste
@@ -582,6 +600,30 @@ class LiberteTab(QWidget):
             cerveau, facon, mesure = niveaux.cerveau_choisi(), niveaux.reflexion(), niveaux.MESURE
             vitesse = (f" Il pense à environ {max(1, round(mesure['vitesse'] * .75))} mots par seconde."
                        if mesure.get("modele") == cerveau["modele"] and mesure.get("vitesse") else "")
+            if self.esprit.peut_ranger():
+                # Le dossier qu'il a créé lui-même : son nom, et ses cinq textes les plus récents.
+                a_lui, rangement = self.esprit.son_dossier(), self.esprit.rangement
+                if a_lui:
+                    textes = rangement.textes()
+
+                    def texte(t):
+                        depose = "" if t["de_lui"] else " (déposé par quelqu’un d’autre)"
+                        return (f"<p>{quand(t['t'])}<b>{propre(t['nom'])}</b>{depose}<br>"
+                                f"{propre(lib.court(rangement.lire(t, 400), 220))}</p>")
+                    cree = rangement.cree()
+                    envie += (f"<h3>Son dossier à lui : « {propre(a_lui)} »</h3><p>Il l’a créé lui-même"
+                              + (f" le {datetime.fromtimestamp(cree):%d/%m/%Y}" if cree else "")
+                              + " et il a choisi son nom. Il contient "
+                              + ("1 texte" if len(textes) == 1 else f"{len(textes)} textes" if textes else "encore rien")
+                              + ".</p>" + "".join(texte(t) for t in textes[:5])
+                              + f"<p style='color:{style.TEXT_MUTED}'>C’est lui qui choisit ce qu’il y range, et rien ne "
+                                "s’y efface tout seul. Vous pouvez tout lire avec le bouton « Ouvrir son dossier », puis "
+                              + f"« {propre(a_lui)} ». Si vous y déposez un fichier .txt, il saura qu’il ne vient pas "
+                                "de lui.</p>")
+                else:
+                    envie += (f"<h3>Son dossier à lui</h3><p style='color:{style.TEXT_MUTED}'>Il peut créer un dossier "
+                              "rien qu’à lui et y ranger ce qu’il veut. Il ne l’a pas encore fait : c’est lui qui "
+                              "décide quand, et quel nom il lui donne.</p>")
             if self.esprit.a_l_ecole():
                 etudes, idees = len(e["etudes"]), len(e["propositions"])
                 envie += (f"<h3>Son école</h3><p>Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son "

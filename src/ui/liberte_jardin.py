@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 LIEUX = {"caillou": (20, 47, "du caillou"), "mare": (74, 45, "de la mare"), "arbre": (13, 30, "de l'arbre"),
          "fleur": (39, 33, "de la fleur"), "balle": (53, 51, "de la balle"), "lanterne": (87, 31, "de la lanterne"),
          "coquillage": (63, 34, "du coquillage")}
+# Le dossier qu'il crée lui-même : un petit coffre, qui n'apparaît dans le jardin que lorsque ce dossier existe.
+COFFRE = (32, 51, "de son coffre")
 HERBES = [((i * 37.7) % 100, 25 + (i * i * 7.3) % 35, .5 + (i % 5) * .16) for i in range(90)]
 ETOILES = [((i * 61.8) % 100, (i * i * 3.7) % 19, .6 + (i % 3) * .4) for i in range(50)]
 
@@ -47,8 +49,12 @@ class Jardin(QWidget):
         self.but = (x, y)
 
     def aller_vers(self, lieu):
-        x, y, _ = LIEUX[lieu]
+        x, y, _ = COFFRE if lieu == "coffre" else LIEUX[lieu]
         self.aller(x + (-7 if x > 50 else 7), y + 3)
+
+    def a_un_coffre(self):
+        """Vrai s'il a créé son dossier à lui."""
+        return bool(self.etat and (self.etat.get("rangement") or {}).get("nom"))
 
     def avancer(self):
         maintenant = time.monotonic()
@@ -104,12 +110,15 @@ class Jardin(QWidget):
             lueur.setColorAt(1, QColor(243, 194, 107, 0))
             p.fillRect(self.rect(), lueur)
         choses = [(y, nom) for nom, (_, y, _) in LIEUX.items()]
+        if self.a_un_coffre():
+            choses.append((COFFRE[1], "coffre"))
         if self.etat:
             choses.append((self.etat["y"], ""))
         for _, nom in sorted(choses):
             p.save()
             if nom:
-                p.translate(LIEUX[nom][0] * self.sx, LIEUX[nom][1] * self.sy)
+                x, y, _ = COFFRE if nom == "coffre" else LIEUX[nom]
+                p.translate(x * self.sx, y * self.sy)
                 self.objet(p, nom, u, s, jour)
             else:
                 p.translate(self.etat["x"] * self.sx, self.etat["y"] * self.sy)
@@ -176,6 +185,28 @@ class Jardin(QWidget):
             rond(p, -2.6 * u, y + .3 * u, .6 * u, .9 * u, c("#fff4cf"))
             trait(p, bois, .5 * u, (-3.8 * u, y - 1.8 * u), (-1.4 * u, y - 1.8 * u))
             trait(p, bois, .5 * u, (-3.7 * u, y + 1.9 * u), (-1.5 * u, y + 1.9 * u))
+        elif nom == "coffre":
+            # Une petite malle de bois, cerclée, avec sa serrure. Un coin de papier dépasse quand il y a rangé un texte.
+            if (self.etat.get("rangement") or {}).get("ecrits"):
+                feuille = QPainterPath(QPointF(.7 * u, -3.4 * u))
+                feuille.lineTo(1.5 * u, -5.7 * u)
+                feuille.lineTo(3.0 * u, -5.1 * u)
+                feuille.lineTo(2.3 * u, -3.0 * u)
+                p.fillPath(feuille, c("#f6efd9"))
+                trait(p, c("#b9ad8c"), .16 * u, (1.75 * u, -5.0 * u), (2.55 * u, -4.7 * u))
+            caisse = QPainterPath()
+            caisse.addRoundedRect(QRectF(-2.7 * u, -2.5 * u, 5.4 * u, 2.5 * u), .35 * u, .35 * u)
+            p.fillPath(caisse, c("#8a5a3a"))
+            couvercle = QPainterPath(QPointF(-2.9 * u, -2.4 * u))
+            couvercle.quadTo(-2.8 * u, -4.2 * u, 0, -4.2 * u)
+            couvercle.quadTo(2.8 * u, -4.2 * u, 2.9 * u, -2.4 * u)
+            couvercle.closeSubpath()
+            p.fillPath(couvercle, c("#a06a43"))
+            for x in (-1.7, 1.7):
+                trait(p, c("#d9b35c"), .45 * u, (x * u, -.15 * u), (x * u, -3.75 * u))
+            trait(p, c("#5e3d28"), .28 * u, (-2.8 * u, -2.4 * u), (2.8 * u, -2.4 * u))
+            rond(p, 0, -2.2 * u, .55 * u, .6 * u, c("#e8c66a"))
+            rond(p, 0, -2.25 * u, .17 * u, .22 * u, c("#5e3d28"))
         elif nom == "coquillage":
             forme = QPainterPath()
             forme.addEllipse(QPointF(0, -1.4 * u), 2.4 * u, 2.4 * u)

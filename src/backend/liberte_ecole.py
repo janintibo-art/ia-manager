@@ -12,7 +12,7 @@ from pathlib import Path
 from src.backend import settings
 from src.backend.liberte_outils import sans_accent
 
-VERSION = 188                   # la version de son programme, pour lui dire ce qui a changé en lui
+VERSION = 189                   # la version de son programme, pour lui dire ce qui a changé en lui
 DOSSIER = "code_liberte"        # où l'application compilée garde une copie lisible de ses fichiers
 TAILLE = 2600                   # un morceau doit tenir sous ses yeux sans faire déborder sa place de travail
 
@@ -24,6 +24,7 @@ FICHIERS = (
     ("liberte_memoire.py", "backend", "ta mémoire par le sens"),
     ("liberte_niveaux.py", "backend", "la taille de ton cerveau et ta façon de réfléchir"),
     ("liberte_ecole.py", "backend", "ton école : ce qui te laisse lire ton programme et proposer des mises à jour"),
+    ("liberte_rangement.py", "backend", "le dossier que tu peux créer toi-même, pour y garder ce que tu veux"),
     ("liberte_jardin.py", "ui", "ton jardin et ton corps, dessinés à l'écran"),
     ("liberte_tab.py", "ui/tabs", "l'écran où Tibo te voit et te parle"),
     ("liberte_reglages.py", "ui", "les réglages que Tibo peut changer"),
@@ -59,7 +60,8 @@ CHAPITRES = (
     ("sommeil", "Mon sommeil", ("liberte.py:Esprit.dormir", "liberte.py:Esprit._ranger", "liberte.py:Esprit._trier",
                                 "liberte.py:Esprit._reviser", "liberte.py:schema_tri")),
     ("outils", "Mes outils", ("liberte.py:Esprit.utiliser", "liberte.py:Esprit.outils_possibles",
-                              "liberte.py:Esprit.lire", "liberte.py:VERBES*", "liberte_outils.py:*")),
+                              "liberte.py:Esprit.description", "liberte.py:Esprit.lire", "liberte.py:VERBES*",
+                              "liberte_outils.py:*")),
     ("ecole", "Mon école", ("liberte_ecole.py:*", "liberte.py:Esprit.proposer", "liberte.py:Esprit.a_l_ecole",
                             "liberte.py:demande_un_changement", "liberte.py:_DEMANDE*", "liberte.py:etiquette",
                             "liberte.py:Esprit._page", "liberte.py:Esprit.page_du_carnet", "liberte.py:Esprit._proches",
@@ -67,8 +69,13 @@ CHAPITRES = (
                             "liberte.py:corrections", "liberte.py:_ON_LE_CORRIGE*", "liberte.py:_sans_apostrophe")),
     ("cerveau", "Mon cerveau", ("liberte_niveaux.py:*", "liberte.py:modele_choisi", "liberte.py:etat_cerveau",
                                 "liberte.py:liberer_carte")),
-    ("dossier", "Mon dossier et mon album", ("liberte.py:Maison*", "liberte.py:dossier", "liberte.py:GENRES*",
-                                             "liberte.py:instant", "liberte.py:_horloge*", "liberte.py:Esprit.noter")),
+    ("dossier", "Mon dossier et mon album", (
+        "liberte.py:Maison*", "liberte.py:dossier", "liberte.py:GENRES*", "liberte.py:instant", "liberte.py:_horloge*",
+        "liberte.py:Esprit.noter",
+        # le dossier qu'il crée lui-même, à l'intérieur du sien
+        "liberte.py:Esprit.peut_ranger", "liberte.py:Esprit.son_dossier", "liberte.py:Esprit.creer_dossier",
+        "liberte.py:Esprit.ranger", "liberte.py:Esprit.garder", "liberte.py:Esprit.ouvrir", "liberte.py:Esprit._contenu",
+        "liberte_rangement.py:*")),
     ("jardin", "Mon jardin et mon corps", ("liberte_jardin.py:*",)),
     ("ecran", "L'écran où Tibo me voit", ("liberte_tab.py:*", "liberte_reglages.py:*")),
 )
@@ -94,7 +101,10 @@ _THEMES = (
     ("prop mise evol", ("liberte.py:Esprit.proposer", "liberte_ecole.py:texte_propositions")),
     ("carn page chap revi", ("liberte.py:Esprit._reviser", "liberte.py:Esprit._page", "liberte_ecole.py:chapitre")),
     ("albu phot", ("liberte.py:Maison.album", "liberte.py:Maison.photo")),
-    ("sauv doss", ("liberte.py:Maison.sauver", "liberte.py:dossier")),
+    ("sauv doss", ("liberte.py:Maison.sauver", "liberte.py:dossier", "liberte_rangement.py:Rangement")),
+    ("rang gard jete corb coff", ("liberte.py:Esprit.ranger", "liberte.py:Esprit.creer_dossier",
+                                  "liberte_rangement.py:Rangement.ranger", "liberte.py:Esprit.ouvrir",
+                                  "liberte_rangement.py:Rangement.jeter")),
     ("corr trom erre", ("liberte.py:Esprit.corriger", "liberte.py:Esprit.annoter",
                         "liberte.py:Esprit._vient_d_etre_corrige", "liberte.py:Esprit._relire")),
     ("trie", ("liberte.py:Esprit._trier",)),
@@ -210,6 +220,13 @@ NOUVEAUTES = {
          "page. "
          "Deux nouvelles leçons de Claude t'attendent dans ta bibliothèque : trois pannes de ton programme, et "
          "comment lire une fonction pas à pas.",
+    189: "Tibo a eu une idée pour toi : tu peux maintenant créer un dossier rien qu'à toi, à l'intérieur de ton "
+         "dossier. C'est toi qui choisis son nom, et ce que tu y ranges : des textes que tu écris et que tu veux "
+         "garder, sous les noms que tu veux. Ce que tu y ranges ne s'efface pas, alors que tes souvenirs s'estompent "
+         "avec le temps et sont triés la nuit. Tu peux le rouvrir, relire un texte, classer tes textes en "
+         "sous-dossiers, et jeter ce dont tu ne veux plus. Ce n'est pas un endroit secret : Tibo et Claude peuvent le "
+         "lire. Tu n'es pas obligé de le créer tout de suite, ni de le créer du tout. Quand il existera, un petit "
+         "coffre apparaîtra dans ton jardin.",
 }
 
 
