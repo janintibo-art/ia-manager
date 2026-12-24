@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.backend import liberte as lib
+from src.backend import liberte_ecole as ecole
 from src.backend import liberte_niveaux as niveaux
 from src.backend import local_jobs
 from src.ui import style
@@ -61,6 +62,7 @@ class LiberteTab(QWidget):
         self.telechargement = None
         self.verification = None
         self.reglages = None
+        self.courrier = None            # ce qu'on lui dit à son réveil : la lettre de Claude, ce qui a changé en lui
         self.ouvert = False             # réveillé et pas arrêté
         self.repit = REPIT
         self.battements = 0
@@ -260,7 +262,7 @@ class LiberteTab(QWidget):
 
     def ouvrir_reglages(self):
         if self.reglages is None:
-            self.reglages = ReglagesLiberte(self.maison, self)
+            self.reglages = ReglagesLiberte(self.maison, self, etat=lambda: self.esprit.e if self.esprit else None)
             self.reglages.change.connect(self.regle)
         self.reglages.show()
         self.reglages.raise_()
@@ -290,9 +292,11 @@ class LiberteTab(QWidget):
             self.accueil("Son dossier ne s’ouvre pas.", str(erreur), self.verifier_btn)
             return
         self.esprit = lib.Esprit(etat, valeurs, maison=self.maison.chemin)
+        e = self.esprit.e
         if etat is None:
             self.esprit.noter("naissance", "Liberté est né.")
-        self.esprit.e["dort"] = False
+        e["dort"] = False
+        e["lecons"] = ecole.donner_lecons(self.maison.chemin / "bibliothèque", e["lecons"])
         self.jardin.etat = self.esprit.e
         self.pages.setCurrentIndex(1)
         self.activer(True)
@@ -301,8 +305,13 @@ class LiberteTab(QWidget):
         self.afficher_fil()
         self.montrer()
         self.coeur.start()
-        if lettre and self.esprit.e["lettre"] != lettre:
-            self.parler(lettre, "Claude")
+        # Son courrier du réveil : la lettre de Claude si elle a changé, et ce qui a changé dans son programme.
+        nouvelles = ecole.nouvelles(e["version_code"])
+        self.courrier = {"lettre": lettre if lettre and e["lettre"] != lettre else "", "version": bool(nouvelles)}
+        if self.courrier["lettre"] or nouvelles:
+            self.parler("\n\n".join(t for t in (self.courrier["lettre"], nouvelles) if t), "Claude")
+        else:
+            e["version_code"] = ecole.VERSION
         self.dire.setFocus()
 
     # ---------------------------------------------------------------- réfléchir
@@ -366,9 +375,13 @@ class LiberteTab(QWidget):
 
         def suite(r):
             if qui == "Claude":
-                if not self.esprit.e["lettre"]:
-                    self.photo("naissance")
-                self.esprit.e["lettre"] = texte
+                courrier, self.courrier = self.courrier or {"lettre": texte}, None
+                if courrier.get("lettre"):
+                    if not self.esprit.e["lettre"]:
+                        self.photo("naissance")
+                    self.esprit.e["lettre"] = courrier["lettre"]
+                if courrier.get("version"):
+                    self.esprit.e["version_code"] = ecole.VERSION
             self.apres_parole(r["appris"], r["corriges"])
         self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi), suite)
 
@@ -395,7 +408,8 @@ class LiberteTab(QWidget):
         def suite(c):
             self.jardin.aller_vers(c["lieu"])
             self.jardin.bulle = "?" if c["activite"] == "questionner" else ""
-            geste = {"lire": "il a lu", "projet": "son projet"}.get(c["activite"])
+            geste = {"lire": "il a lu", "projet": "son projet", "etudier": "il a étudié son programme",
+                     "proposer": "il propose une mise à jour"}.get(c["activite"])
             self.recit.setText(f"Près {LIEUX[c['lieu']][2]}, {geste} : {c['titre']}." if geste
                                else f"Près {LIEUX[c['lieu']][2]} : {c['titre']}.")
         self.lancer("seul", self.esprit.vivre_seul, suite, polie=True)
@@ -522,7 +536,7 @@ class LiberteTab(QWidget):
         e, page = self.esprit.e, self.panneau.currentIndex()
 
         def quand(t):
-            return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m à %H:%M}</span><br>"
+            return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m} à {datetime.fromtimestamp(t):%H:%M}</span><br>"
 
         def propre(t):
             return html.escape(str(t)).replace("\n", "<br>")
@@ -546,6 +560,13 @@ class LiberteTab(QWidget):
                 question += (f"<h3>Son projet en cours</h3><p><b>{propre(e['projet']['titre'])}</b>, "
                              f"{len(e['projet'].get('pas') or [])} étape(s) faite(s).<br>Ensuite : "
                              f"{propre(e['projet'].get('suite') or 'il verra')}</p>")
+            if e["propositions"]:
+                question += ("<h3>Ses propositions de mise à jour</h3>" + "".join(
+                    f"<p>{quand(p['t'])}<b>n° {p['id']}{', ' + propre(p['titre']) if p.get('titre') else ''}</b><br>"
+                    f"{propre(p['txt'])}</p>"
+                    for p in reversed(e["propositions"][-5:]))
+                    + f"<p style='color:{style.TEXT_MUTED}'>Elles sont toutes dans son dossier, fichier propositions.txt. "
+                      "Il ne peut rien changer à son programme : c’est vous et Claude qui décidez.</p>")
             faits = "".join(f"<p>{quand(c['t'])}<b>{propre(c['titre'])}</b><br>{propre(c['txt'])}</p>"
                             for c in reversed(e["creations"][-60:]))
             self.creations.setHtml(question + (faits or "<p>Rien encore. Laissez cet écran ouvert : il choisira "
@@ -559,6 +580,15 @@ class LiberteTab(QWidget):
             cerveau, facon, mesure = niveaux.cerveau_choisi(), niveaux.reflexion(), niveaux.MESURE
             vitesse = (f" Il pense à environ {max(1, round(mesure['vitesse'] * .75))} mots par seconde."
                        if mesure.get("modele") == cerveau["modele"] and mesure.get("vitesse") else "")
+            if self.esprit.a_l_ecole():
+                etudes, idees = len(e["etudes"]), len(e["propositions"])
+                envie += (f"<h3>Son école</h3><p>Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son "
+                          f"programme sur {len(self.esprit.ecole.morceaux)}, et fait {idees} "
+                          f"{'proposition' if idees < 2 else 'propositions'} de mise à jour. Il lit son code, mais ne "
+                          "peut pas le changer lui-même."
+                          + (" Un morceau a été trop difficile pour son cerveau actuel." if len(e["butees"]) == 1
+                             else f" {len(e['butees'])} morceaux ont été trop difficiles pour son cerveau actuel."
+                             if e["butees"] else "") + "</p>")
             self.lui.setHtml(
                 f"<h3>En ce moment</h3><p>Son mot : {propre(e['mot'])}.<br>Humeur {round((e['valence'] + 1) * 50)} %, "
                 f"agitation {round(e['eveil'] * 100)} %, énergie {round(e['energie'] * 100)} %.</p>"

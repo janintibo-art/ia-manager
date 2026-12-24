@@ -19,6 +19,10 @@ DESCRIPTIONS = {
     "calendrier": "le jour de la semaine et les durées. demande = une ou deux dates, par exemple 14/03/2027",
     "memoire": "fouiller toute ta mémoire et vos anciennes conversations. demande = ce que tu cherches",
     "bibliotheque": "chercher dans les documents qu'on t'a donnés. demande = ce que tu cherches",
+    "code": "lire ton propre programme, pour toute question sur ta façon de fonctionner : ta mémoire, ton sommeil, "
+            "tes humeurs, tes outils. demande = un nom de fichier ou de fonction, ou ce que tu cherches",
+    "proposer": "noter pour Tibo et Claude une idée de mise à jour de ton programme, seulement quand tu en as une. "
+                "demande = ce qui te manque ou te gêne, et ce que tu changerais",
 }
 
 

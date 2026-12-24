@@ -31,7 +31,8 @@ REFLEXIONS = (
     {"id": "vif", "nom": "Vif", "outils": 0, "pensee": 400, "relire": False, "penser": False,
      "texte": "Il répond d’un seul jet. Le plus rapide."},
     {"id": "reflechi", "nom": "Réfléchi", "outils": 2, "pensee": 700, "relire": False, "penser": False,
-     "texte": "Il raisonne avant de parler et se sert de ses outils : calcul, calendrier, mémoire, bibliothèque."},
+     "texte": "Il raisonne avant de parler et se sert de ses outils : calcul, calendrier, mémoire, bibliothèque, "
+              "et son propre programme s’il va à l’école."},
     {"id": "profond", "nom": "Profond", "outils": 4, "pensee": 900, "relire": True, "penser": True,
      "texte": "Il réfléchit longuement, se sert de ses outils, puis se relit avant de parler. Deux à trois fois plus lent."},
 )

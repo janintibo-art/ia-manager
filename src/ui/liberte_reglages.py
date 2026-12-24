@@ -1,9 +1,14 @@
-"""Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa bibliothèque."""
+"""Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa
+bibliothèque et son école."""
 from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout,
+    QWidget,
+)
 
 from src.backend import liberte as lib
+from src.backend import liberte_ecole as ecole
 from src.backend import liberte_memoire as memoire
 from src.backend import liberte_niveaux as niveaux
 from src.backend import settings
@@ -17,9 +22,10 @@ def go(nombre):
 class ReglagesLiberte(QDialog):
     change = pyqtSignal(bool)       # un réglage a changé ; True si c'est son cerveau
 
-    def __init__(self, maison, parent=None):
+    def __init__(self, maison, parent=None, etat=None):
         super().__init__(parent)
         self.maison = maison
+        self.etat = etat or (lambda: None)      # sa mémoire s'il est réveillé, pour dire où il en est
         self.presents = None        # les modèles installés dans Ollama ; None tant qu'on ne sait pas
         self.lecture = None
         self.telechargement = None
@@ -27,8 +33,18 @@ class ReglagesLiberte(QDialog):
         self.liberation = None
         self.setWindowTitle("Les réglages de Liberté")
         self.setMinimumWidth(620)
-        racine = QVBoxLayout(self)
+        # Les réglages défilent au-dessus d'une rangée de boutons fixe : sur un petit écran, tout reste atteignable.
+        self.contenu = QWidget()
+        racine = QVBoxLayout(self.contenu)
         racine.setSpacing(8)
+        zone = QScrollArea()
+        zone.setWidgetResizable(True)
+        zone.setFrameShape(QFrame.Shape.NoFrame)
+        zone.setWidget(self.contenu)
+        cadre = QVBoxLayout(self)
+        cadre.setContentsMargins(0, 0, 0, 0)
+        cadre.setSpacing(0)
+        cadre.addWidget(zone, 1)
 
         def titre(texte):
             label = QLabel(texte)
@@ -85,16 +101,29 @@ class ReglagesLiberte(QDialog):
 
         titre("Sa bibliothèque")
         self.livres_note = note()
-        rang = QHBoxLayout()
+
+        titre("Son école")
+        self.ecole_note = note()
+        self.ecole_case = QCheckBox("Il peut lire son programme et proposer des mises à jour")
+        self.ecole_case.setChecked(ecole.active())
+        self.ecole_case.toggled.connect(self.choisir_ecole)
+        racine.addWidget(self.ecole_case)
+        racine.addStretch(1)
+        self.pied = QWidget()
+        rang = QHBoxLayout(self.pied)
         ouvrir = QPushButton("Ouvrir sa bibliothèque")
         ouvrir.clicked.connect(self.ouvrir_bibliotheque)
+        self.propositions = QPushButton("Ouvrir ses propositions")
+        self.propositions.clicked.connect(self.ouvrir_propositions)
         fermer = QPushButton("Fermer")
         fermer.clicked.connect(self.close)
         rang.addWidget(ouvrir)
+        rang.addWidget(self.propositions)
         rang.addStretch(1)
         rang.addWidget(fermer)
-        racine.addLayout(rang)
+        cadre.addWidget(self.pied)
         self.montrer_reflexion()
+        self.montrer_ecole()
 
     # ---------------------------------------------------------------- ce que le PC permet
     def showEvent(self, event):
@@ -132,6 +161,17 @@ class ReglagesLiberte(QDialog):
         self.montrer_cerveau()
         self.montrer_sens()
         self.montrer_livres()
+        self.montrer_ecole()
+        self.agrandir()
+
+    def agrandir(self):
+        """Donne à la fenêtre la hauteur de son contenu, sans dépasser l'écran ni jamais la rétrécir."""
+        ecran = self.screen().availableGeometry().height() - 80 if self.screen() else 900
+        voulue = self.contenu.heightForWidth(max(self.width(), 620))
+        voulue = (voulue if voulue > 0 else self.contenu.sizeHint().height()) + self.pied.sizeHint().height() + 12
+        voulue = min(ecran, voulue)
+        if voulue > self.height():
+            self.resize(self.width(), voulue)
 
     # ---------------------------------------------------------------- son cerveau
     def vise(self):
@@ -264,6 +304,23 @@ class ReglagesLiberte(QDialog):
             ("Elle est vide. " if not nombre else "1 document. " if nombre == 1 else f"{nombre} documents. ")
             + "Déposez-y des textes (.txt, .md, .pdf, .docx) : il les lira quand il est seul et s’en servira pour "
               "réfléchir. Il n’a pas Internet : c’est vous qui choisissez ce qu’il lit.")
+
+    def montrer_ecole(self):
+        e = self.etat()
+        etudes, idees = (len(e.get("etudes") or {}), len(e.get("propositions") or [])) if e else (0, 0)
+        ou_il_en_est = (f" Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son programme et fait "
+                        f"{idees} {'proposition' if idees < 2 else 'propositions'}." if e else "")
+        self.ecole_note.setText(
+            "Il lit son propre programme et écrit ses idées de mise à jour dans son dossier. Il ne peut ni changer son "
+            "code ni en exécuter : c’est vous et Claude qui décidez." + ou_il_en_est)
+        self.propositions.setEnabled((self.maison.chemin / "propositions.txt").exists())
+
+    def choisir_ecole(self, ouverte):
+        settings.set("liberte_ecole", "" if ouverte else "non")
+        self.change.emit(False)
+
+    def ouvrir_propositions(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "propositions.txt")))
 
     def ouvrir_bibliotheque(self):
         try:
