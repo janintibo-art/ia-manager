@@ -323,6 +323,8 @@ class MainWindow(QMainWindow):
                             "Vos tâches planifiées continuent. Clic droit sur l'icône pour quitter.")
                 self.tray_hint_shown = True
             return
+        if getattr(self, "liberte_tab", None) is not None:
+            self.liberte_tab.shutdown()
         self.creative_tools_tab.shutdown()
         self.media_studio_tab.shutdown()
         self.training_tab.shutdown()

@@ -75,7 +75,7 @@ class FinalBlockersTab(QWidget):
         open_audio.clicked.connect(lambda: window.tabs.setCurrentWidget(window.audio_voice_install_tab))
         self.wsl_install.clicked.connect(self.install_wsl)
         self.wsl_prepare.clicked.connect(self.prepare_trellis)
-        open_advanced.clicked.connect(lambda: window.tabs.setCurrentWidget(window.advanced_video3d_tab))
+        self.open_advanced.clicked.connect(lambda: window.tabs.setCurrentWidget(window.advanced_video3d_tab))
 
         self.refresh()
 

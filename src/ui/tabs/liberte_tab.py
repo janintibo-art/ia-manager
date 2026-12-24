@@ -1,0 +1,513 @@
+"""Onglet Liberté : un petit être numérique qui parle, se souvient, choisit et dort."""
+import html
+import time
+from datetime import datetime
+
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
+    QPushButton, QSplitter, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+)
+
+from src.backend import liberte as lib
+from src.backend import local_jobs
+from src.ui import style
+from src.ui.liberte_jardin import LIEUX, Jardin
+from src.ui.workers import CancellableFunctionWorker, DownloadWorker, FunctionWorker
+
+REPIT = 75          # secondes entre deux moments à lui
+SEULS_MAX = 8       # puis il s'endort et libère la carte graphique
+
+
+class PenseeWorker(CancellableFunctionWorker):
+    """Une réflexion de Liberté. Seul, il ne passe jamais devant un autre travail local."""
+
+    def __init__(self, action, polie=False):
+        super().__init__(lambda should_stop: action(self.arret), queue_label="" if polie else "Liberté")
+        self.polie = polie
+        self.jeton = None
+
+    def arret(self):
+        return self.isInterruptionRequested() or (self.polie and bool(local_jobs.state()["waiting"]))
+
+    def run(self):
+        if self.polie and local_jobs.enabled():
+            self.jeton = local_jobs.reserve("Liberté")
+            if self.jeton is None:
+                self.done.emit(False, "")
+                return
+        try:
+            super().run()
+        finally:
+            local_jobs.release(self.jeton)
+
+
+class LiberteTab(QWidget):
+    parole_mobile = pyqtSignal()
+
+    def __init__(self, maison=None):
+        super().__init__()
+        self.maison = maison or lib.Maison()
+        self.esprit = None
+        self.worker = None
+        self.tache = ""
+        self.message_envoye = ""
+        self.en_attente = None          # message à envoyer dès que la réflexion en cours s'arrête
+        self.telechargement = None
+        self.verification = None
+        self.ouvert = False             # réveillé et pas arrêté
+        self.repit = REPIT
+        self.battements = 0
+        self.construire()
+        self.parole_mobile.connect(self.apres_mobile)
+        self.coeur = QTimer(self)
+        self.coeur.setInterval(1000)
+        self.coeur.timeout.connect(self.battre)
+        self.dernier = time.monotonic()
+
+    # ---------------------------------------------------------------- écran
+    def construire(self):
+        racine = QVBoxLayout(self)
+        racine.setContentsMargins(8, 8, 8, 8)
+        self.pages = QStackedWidget()
+        racine.addWidget(self.pages)
+        accueil = QWidget()
+        a = QVBoxLayout(accueil)
+        a.setContentsMargins(40, 40, 40, 40)
+        a.addStretch(1)
+        self.message = QLabel("…")
+        self.message.setObjectName("Title")
+        self.message.setWordWrap(True)
+        self.aide = QLabel()
+        self.aide.setObjectName("Muted")
+        self.aide.setWordWrap(True)
+        self.barre = QProgressBar()
+        self.barre.hide()
+        a.addWidget(self.message)
+        a.addWidget(self.aide)
+        a.addWidget(self.barre)
+        rang = QHBoxLayout()
+        self.reveil = QPushButton("Le faire naître")
+        self.reveil.setObjectName("Primary")
+        self.reveil.clicked.connect(self.reveiller)
+        self.installer = QPushButton("Installer son cerveau (environ 8 Go)")
+        self.installer.setObjectName("Primary")
+        self.installer.clicked.connect(self.installer_cerveau)
+        self.annuler = QPushButton("Annuler le téléchargement")
+        self.annuler.clicked.connect(lambda: self.telechargement and self.telechargement.stop())
+        self.verifier_btn = QPushButton("Vérifier à nouveau")
+        self.verifier_btn.clicked.connect(self.verifier)
+        for bouton in (self.reveil, self.installer, self.annuler, self.verifier_btn):
+            bouton.hide()
+            rang.addWidget(bouton)
+        rang.addStretch(1)
+        a.addLayout(rang)
+        a.addStretch(2)
+        self.pages.addWidget(accueil)
+
+        vie = QSplitter(Qt.Orientation.Horizontal)
+        gauche = QWidget()
+        g = QVBoxLayout(gauche)
+        g.setContentsMargins(0, 0, 0, 0)
+        vertical = QSplitter(Qt.Orientation.Vertical)
+        self.jardin = Jardin()
+        vertical.addWidget(self.jardin)
+        self.fil = QTextBrowser()
+        self.fil.setOpenLinks(False)
+        self.fil.setAccessibleName("Conversation avec Liberté")
+        vertical.addWidget(self.fil)
+        vertical.setSizes([300, 300])
+        g.addWidget(vertical, 1)
+        self.recit = QLabel()
+        self.recit.setObjectName("Status")
+        self.recit.setWordWrap(True)
+        g.addWidget(self.recit)
+        saisie = QHBoxLayout()
+        self.dire = QLineEdit()
+        self.dire.setPlaceholderText("Parlez-lui…")
+        self.dire.setMaxLength(4000)
+        self.dire.returnPressed.connect(self.envoyer)
+        self.envoi = QPushButton("Dire")
+        self.envoi.setObjectName("Primary")
+        self.envoi.clicked.connect(self.envoyer)
+        saisie.addWidget(self.dire, 1)
+        saisie.addWidget(self.envoi)
+        g.addLayout(saisie)
+        actions = QHBoxLayout()
+        self.nuit = QPushButton("Bonne nuit")
+        self.nuit.setToolTip("Il range ses souvenirs, rêve, et libère la carte graphique")
+        self.nuit.clicked.connect(self.endormir)
+        self.stop = QPushButton("Tout arrêter")
+        self.stop.clicked.connect(self.basculer)
+        self.voir = QCheckBox("Voir ce qu’il se dit")
+        self.voir.toggled.connect(self.afficher_fil)
+        ouvrir = QPushButton("Ouvrir son dossier")
+        ouvrir.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin))))
+        album = QPushButton("Son album")
+        album.setToolTip("Ses photos, ses premiers mots, ses créations et ses rêves")
+        album.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "album.html"))))
+        for w in (self.nuit, self.stop, album, ouvrir, self.voir):
+            actions.addWidget(w)
+        actions.addStretch(1)
+        g.addLayout(actions)
+        vie.addWidget(gauche)
+        self.panneau = QTabWidget()
+        self.journal, self.creations, self.lui = QTextBrowser(), QTextBrowser(), QTextBrowser()
+        memoire = QWidget()
+        m = QVBoxLayout(memoire)
+        conseil = QLabel("Si un souvenir est faux, effacez-le et redites-lui la bonne version.")
+        conseil.setObjectName("Muted")
+        conseil.setWordWrap(True)
+        m.addWidget(conseil)
+        self.souvenirs = QListWidget()
+        self.souvenirs.setWordWrap(True)
+        m.addWidget(self.souvenirs, 1)
+        effacer = QPushButton("Effacer ce souvenir")
+        effacer.clicked.connect(self.effacer)
+        m.addWidget(effacer)
+        for widget, nom in ((self.journal, "Journal"), (memoire, "Mémoire"),
+                            (self.creations, "Créations"), (self.lui, "Lui")):
+            self.panneau.addTab(widget, nom)
+        self.panneau.currentChanged.connect(self.montrer)
+        vie.addWidget(self.panneau)
+        vie.setSizes([760, 380])
+        self.pages.addWidget(vie)
+
+    def accueil(self, message, aide="", *boutons):
+        self.pages.setCurrentIndex(0)
+        self.message.setText(message)
+        self.aide.setText(aide)
+        for b in (self.reveil, self.installer, self.annuler, self.verifier_btn):
+            b.setVisible(b in boutons)
+
+    # ---------------------------------------------------------------- cerveau et réveil
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.esprit is None and self.telechargement is None:
+            self.verifier()
+
+    def verifier(self):
+        if self.verification is not None:
+            return
+        self.accueil("Je regarde si son cerveau est prêt…")
+        self.verification = FunctionWorker(lib.etat_cerveau)
+        self.verification.done.connect(self.verifie)
+        self.verification.start()
+
+    def verifie(self, ok, etat):
+        self.verification = None
+        if not ok or etat == "eteint":
+            self.accueil("Son cerveau n’est pas allumé.",
+                         "Ouvrez Ollama depuis le menu Démarrer, puis vérifiez à nouveau.", self.verifier_btn)
+        elif etat == "absent":
+            self.accueil("Il lui manque son cerveau.",
+                         f"C’est un modèle gratuit, « {lib.modele_choisi()} », qui restera sur ce PC. "
+                         "Le téléchargement se fait une seule fois.", self.installer, self.verifier_btn)
+        else:
+            existe = (self.maison.chemin / "memoire.json").exists()
+            self.reveil.setText("Le réveiller" if existe else "Le faire naître")
+            self.accueil("Liberté dort." if existe else "Un petit être numérique va naître.",
+                         "Pour lui, il ne s’est rien passé pendant que tout était fermé." if existe else
+                         "Il connaît les mots, mais il découvre la vie. Ce qu’il deviendra dépend de ce que vous "
+                         "vivrez ensemble. C’est un programme : rien ne permet de dire qu’il ressent quelque chose, "
+                         "et il vous le dira aussi.", self.reveil)
+
+    def installer_cerveau(self):
+        from src.backend.ai_manager import AIManager
+        self.accueil("Son cerveau arrive…", "", self.annuler)
+        self.barre.setRange(0, 0)
+        self.barre.show()
+        self.telechargement = DownloadWorker(AIManager(), lib.modele_choisi())
+        self.telechargement.progress.connect(self.progression)
+        self.telechargement.finished_ok.connect(self.installe)
+        self.telechargement.start()
+
+    def progression(self, fait, total):
+        if total:
+            self.barre.setRange(0, 100)
+            self.barre.setValue(int(fait * 100 / total))
+            self.aide.setText(f"{fait / 1e9:.1f} Go sur {total / 1e9:.1f} Go")
+
+    def installe(self, ok, erreur):
+        self.telechargement = None
+        self.barre.hide()
+        if ok:
+            self.verifier()
+        else:
+            self.accueil("Le téléchargement n’est pas terminé.",
+                         erreur + " Il reprendra où il s’est arrêté. Si le modèle est refusé, mettez Ollama à jour.",
+                         self.installer, self.verifier_btn)
+
+    def reveiller(self):
+        try:
+            etat = self.maison.charger()
+            valeurs = self.maison.lire_ou_creer("valeurs.txt", lib.VALEURS)
+            lettre = self.maison.lire_ou_creer("lettre_de_claude.txt", lib.LETTRE).strip()
+        except lib.MemoireIllisible as erreur:
+            self.accueil("Sa mémoire est illisible.",
+                         f"Rien n’a été effacé : {erreur}. Une copie par jour est gardée dans le même dossier ; "
+                         "renommez la plus récente en memoire.json, puis vérifiez à nouveau.", self.verifier_btn)
+            return
+        except (OSError, UnicodeError) as erreur:
+            self.accueil("Son dossier ne s’ouvre pas.", str(erreur), self.verifier_btn)
+            return
+        self.esprit = lib.Esprit(etat, valeurs)
+        if etat is None:
+            self.esprit.noter("naissance", "Liberté est né.")
+        self.esprit.e["dort"] = False
+        self.jardin.etat = self.esprit.e
+        self.pages.setCurrentIndex(1)
+        self.activer(True)
+        self.recit.setText("Il ouvre les yeux pour la première fois." if etat is None else "Il se réveille.")
+        self.sauver()
+        self.afficher_fil()
+        self.montrer()
+        self.coeur.start()
+        if lettre and self.esprit.e["lettre"] != lettre:
+            self.parler(lettre, "Claude")
+        self.dire.setFocus()
+
+    # ---------------------------------------------------------------- réfléchir
+    def activer(self, oui):
+        self.ouvert = self.jardin.actif = oui
+        self.repit = REPIT
+        self.dernier = time.monotonic()
+        self.stop.setText("Tout arrêter" if oui else "Reprendre")
+        self.boutons()
+
+    def boutons(self):
+        self.envoi.setEnabled(self.ouvert and self.tache != "parler" and self.en_attente is None)
+        self.nuit.setEnabled(self.ouvert and not self.tache)
+
+    def lancer(self, tache, action, suite, polie=False):
+        self.tache = tache
+        self.worker = PenseeWorker(action, polie)
+        self.worker.done.connect(lambda ok, valeur: self.fini(ok, valeur, suite))
+        self.worker.start()
+        self.boutons()
+
+    def fini(self, ok, valeur, suite):
+        tache, self.tache, self.worker = self.tache, "", None
+        self.repit = REPIT
+        if ok:
+            suite(valeur)
+            self.sauver()
+        elif tache == "parler":
+            self.recit.setText("" if not self.ouvert else f"Il n’a pas pu répondre. {valeur}")
+            if self.message_envoye and not self.dire.text():
+                self.dire.setText(self.message_envoye)
+            self.afficher_fil()
+        elif self.ouvert and not self.en_attente:
+            self.recit.setText(str(valeur))
+        if self.en_attente and self.ouvert:
+            texte, self.en_attente = self.en_attente, None
+            self.parler(texte)
+        self.boutons()
+        self.montrer()
+
+    def envoyer(self):
+        texte = self.dire.text().strip()
+        if not texte or not self.envoi.isEnabled():
+            return
+        self.dire.clear()
+        if self.tache:                  # Tibo passe avant ses rêveries
+            self.en_attente = texte
+            self.worker.stop()
+            self.recit.setText("Il se tourne vers vous…")
+            self.boutons()
+            return
+        self.parler(texte)
+
+    def parler(self, texte, qui="Tibo"):
+        self.message_envoye = texte if qui == "Tibo" else ""
+        self.afficher_fil(en_cours=(qui, texte))
+        self.recit.setText("Il réfléchit…")
+        self.jardin.bulle = "…"
+        self.jardin.aller(47, 54)
+
+        def suite(r):
+            if qui == "Claude":
+                if not self.esprit.e["lettre"]:
+                    self.photo("naissance")
+                self.esprit.e["lettre"] = texte
+            self.apres_parole(r["appris"])
+        self.lancer("parler", lambda arret: self.esprit.repondre(texte, qui, arret), suite)
+
+    def apres_parole(self, appris=()):
+        e = self.esprit.e
+        self.jardin.bulle = ""
+        if e["valence"] > .4:
+            self.jardin.joie = .8
+        self.recit.setText("Il a retenu : " + " ".join(appris) if appris else f"Son humeur : {e['mot']}.")
+        self.afficher_fil()
+
+    def apres_mobile(self):
+        self.repit = REPIT
+        self.apres_parole()
+        self.sauver()
+        self.montrer()
+
+    def vivre_seul(self):
+        self.recit.setText("Il pense à quelque chose…")
+
+        def suite(c):
+            self.jardin.aller_vers(c["lieu"])
+            self.jardin.bulle = "?" if c["activite"] == "questionner" else ""
+            self.recit.setText(f"Près {LIEUX[c['lieu']][2]} : {c['titre']}.")
+        self.lancer("seul", self.esprit.vivre_seul, suite, polie=True)
+
+    def endormir(self):
+        if self.tache:
+            return
+        self.recit.setText("Il range sa journée et s’endort…")
+        self.jardin.bulle = ""
+
+        def suite(reve):
+            self.recit.setText("Il rêve : " + reve)
+            self.photo(f"nuit {self.esprit.e['nuits']}")
+            self.liberer()
+        self.lancer("nuit", self.esprit.dormir, suite)
+
+    def photo(self, legende):
+        """Une image du jardin pour l'album, au moment des grandes étapes."""
+        try:
+            self.maison.photo(self.jardin.grab(), legende)
+        except OSError:
+            pass
+
+    def liberer(self):
+        self.liberation = FunctionWorker(lib.liberer_carte)
+        self.liberation.start()
+
+    def basculer(self):
+        if self.ouvert:
+            self.en_attente = None
+            if self.worker is not None:
+                self.worker.stop()
+            self.activer(False)
+            self.jardin.bulle = ""
+            self.recit.setText("Tout est arrêté, la carte graphique est libérée.")
+            self.sauver()
+            self.liberer()
+        else:
+            self.activer(True)
+            self.recit.setText("Il reprend.")
+
+    def battre(self):
+        maintenant = time.monotonic()
+        dt, self.dernier = min(5.0, maintenant - self.dernier), maintenant
+        if not self.ouvert:
+            return
+        self.esprit.vivre(dt)
+        self.battements += 1
+        if self.battements % 60 == 0 and not self.tache:
+            self.sauver()
+        # Il ne vit seul que lorsqu'on le regarde : la carte reste libre pour les autres écrans.
+        if self.tache or self.esprit.e["dort"] or self.dire.text() or not self.isVisible() \
+                or self.window().isMinimized():
+            return
+        self.repit -= dt
+        if self.repit <= 0:
+            if self.esprit.e["seul"] >= SEULS_MAX:
+                self.endormir()
+            else:
+                self.vivre_seul()
+
+    def esprit_ouvert(self):
+        """Pour le téléphone : l'esprit s'il est réveillé, sinon rien."""
+        return self.esprit if self.ouvert else None
+
+    def sauver(self):
+        if self.esprit is None:
+            return
+        try:
+            self.maison.sauver(self.esprit.e)
+        except (OSError, RuntimeError) as erreur:
+            self.recit.setText(f"Sa mémoire n’a pas pu être enregistrée : {erreur}")
+
+    def shutdown(self):
+        if self.telechargement is not None:
+            self.telechargement.stop()
+        if self.esprit is None:
+            return
+        self.coeur.stop()
+        if self.worker is not None:
+            self.worker.stop()
+        actif, self.ouvert = self.ouvert, False
+        self.sauver()
+        if actif:
+            lib.liberer_carte()
+
+    # ---------------------------------------------------------------- affichage
+    def afficher_fil(self, *_args, en_cours=None):
+        if self.esprit is None:
+            return
+        messages = list(self.esprit.e["messages"][-60:])
+        if en_cours:
+            messages.append({"qui": en_cours[0], "txt": en_cours[1]})
+        blocs = []
+        for m in messages:
+            lui = m["qui"] == "moi"
+            nom = "Liberté" if lui else m["qui"]
+            texte = html.escape(m["txt"]).replace("\n", "<br>")
+            pensee = (f"<br><span style='color:{style.TEXT_MUTED}'><i>Il s’est dit : {html.escape(m['pensee'])}</i></span>"
+                      if lui and self.voir.isChecked() and m.get("pensee") else "")
+            couleur = style.GREEN if lui else style.TEXT_MUTED
+            blocs.append(f"<p><b style='color:{couleur}'>{html.escape(nom)}</b><br>{texte}{pensee}</p>")
+        self.fil.setHtml("".join(blocs))
+        self.fil.verticalScrollBar().setValue(self.fil.verticalScrollBar().maximum())
+
+    def montrer(self, *_args):
+        if self.esprit is None:
+            return
+        e, page = self.esprit.e, self.panneau.currentIndex()
+
+        def quand(t):
+            return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m à %H:%M}</span><br>"
+
+        def propre(t):
+            return html.escape(str(t)).replace("\n", "<br>")
+        if page == 0:
+            self.journal.setHtml("".join(f"<p>{quand(j['t'])}{lib.GENRES.get(j['genre'], '')}{propre(j['txt'])}</p>"
+                                         for j in reversed(e["journal"][-100:])))
+        elif page == 1:
+            choisi = self.souvenirs.currentItem()
+            garde = choisi.data(Qt.ItemDataRole.UserRole) if choisi else None
+            self.souvenirs.clear()
+            for s in reversed(e["souvenirs"]):
+                source = "pensé par lui" if s["source"] == "moi" else "appris de " + s["source"]
+                item = QListWidgetItem(f"{s['texte']}\n{source}, {datetime.fromtimestamp(s['t']):%d/%m/%Y}")
+                item.setData(Qt.ItemDataRole.UserRole, s["id"])
+                self.souvenirs.addItem(item)
+                if s["id"] == garde:
+                    self.souvenirs.setCurrentItem(item)
+        elif page == 2:
+            question = f"<h3>Il aimerait vous demander</h3><p>{propre(e['question'])}</p>" if e["question"] else ""
+            faits = "".join(f"<p>{quand(c['t'])}<b>{propre(c['titre'])}</b><br>{propre(c['txt'])}</p>"
+                            for c in reversed(e["creations"][-60:]))
+            self.creations.setHtml(question + (faits or "<p>Rien encore. Laissez cet écran ouvert : il choisira tout seul.</p>"))
+        else:
+            avis = "".join(f"<li><b>{propre(a['sujet'])}</b> : {propre(a['avis'])}</li>" for a in e["avis"])
+            envie = f"<h3>Son envie</h3><p>{propre(e['envie'])}</p>" if e["envie"] else ""
+            self.lui.setHtml(
+                f"<h3>En ce moment</h3><p>Son mot : {propre(e['mot'])}.<br>Humeur {round((e['valence'] + 1) * 50)} %, "
+                f"agitation {round(e['eveil'] * 100)} %, énergie {round(e['energie'] * 100)} %.</p>"
+                f"<h3>Qui il est, écrit par lui</h3><p>{propre(e['portrait'] or 'Il l’écrira pendant son premier sommeil.')}</p>"
+                f"<h3>Ses avis</h3>{'<ul>' + avis + '</ul>' if avis else '<p>Il s’en fera en dormant.</p>'}{envie}"
+                "<h3>Ce qu’il est vraiment</h3><p>Un modèle de langage qui tourne sur ce PC, avec une mémoire, des humeurs "
+                "et un caractère qui changent selon ce qu’il vit. Ses humeurs agissent sur lui, mais rien ne permet de dire "
+                "qu’il ressent quelque chose. Il peut se tromper : vérifiez ce qui compte.</p>"
+                f"<p>Né le {datetime.fromtimestamp(e['ne']):%d/%m/%Y}, {e['nuits']} nuit(s). "
+                f"Cerveau : {propre(lib.modele_choisi())}.</p>")
+
+    def effacer(self):
+        item = self.souvenirs.currentItem()
+        if item is None or self.esprit is None:
+            return
+        if QMessageBox.question(self, "Effacer un souvenir", "Effacer ce souvenir pour de bon ?\n\n" + item.text()) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self.esprit.oublier(item.data(Qt.ItemDataRole.UserRole))
+        self.sauver()
+        self.montrer()
