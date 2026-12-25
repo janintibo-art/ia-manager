@@ -1,16 +1,18 @@
 """Onglet Liberté : un petit être numérique qui parle, raisonne, se souvient, choisit et dort."""
 import html
+import threading
 import time
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
-    QPushButton, QSplitter, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from src.backend import liberte as lib
+from src.backend import liberte_dehors as dehors
 from src.backend import liberte_ecole as ecole
 from src.backend import liberte_niveaux as niveaux
 from src.backend import local_jobs
@@ -50,6 +52,7 @@ class PenseeWorker(CancellableFunctionWorker):
 
 class LiberteTab(QWidget):
     parole_mobile = pyqtSignal()
+    accord_demande = pyqtSignal(object)     # une demande de Liberté qui attend le oui ou le non de Tibo
 
     def __init__(self, maison=None):
         super().__init__()
@@ -64,10 +67,13 @@ class LiberteTab(QWidget):
         self.reglages = None
         self.courrier = None            # ce qu'on lui dit à son réveil : la lettre de Claude, ce qui a changé en lui
         self.ouvert = False             # réveillé et pas arrêté
+        self.attente = None             # sa demande affichée en ce moment : Internet, ou un logiciel prêté
+        self.au_bas = True              # la conversation montre sa dernière phrase
         self.repit = REPIT
         self.battements = 0
         self.construire()
         self.parole_mobile.connect(self.apres_mobile)
+        self.accord_demande.connect(self.montrer_accord)
         self.coeur = QTimer(self)
         self.coeur.setInterval(1000)
         self.coeur.timeout.connect(self.battre)
@@ -127,13 +133,40 @@ class LiberteTab(QWidget):
         self.fil = QTextBrowser()
         self.fil.setOpenLinks(False)
         self.fil.setAccessibleName("Conversation avec Liberté")
+        # Quand la place de la conversation change (la carte d'accord arrive dessous), sa dernière phrase reste
+        # visible, sauf si Tibo est remonté lire plus haut.
+        barre = self.fil.verticalScrollBar()
+        barre.valueChanged.connect(lambda valeur: setattr(self, "au_bas", valeur >= barre.maximum() - 4))
+        barre.rangeChanged.connect(lambda _mini, maxi: barre.setValue(maxi) if self.au_bas else None)
         vertical.addWidget(self.fil)
         vertical.setSizes([300, 300])
         g.addWidget(vertical, 1)
         self.recit = QLabel()
         self.recit.setObjectName("Status")
         self.recit.setWordWrap(True)
+        self.recit.setTextFormat(Qt.TextFormat.PlainText)       # un titre lu sur Internet n'y devient jamais une balise
         g.addWidget(self.recit)
+        # La carte où ses demandes attendent la réponse de Tibo : aller sur Internet, ouvrir un logiciel prêté.
+        # Elle montre la demande telle qu'elle partira. Sans clic, rien ne part.
+        self.carte = QFrame()
+        self.carte.setObjectName("Card")
+        c = QVBoxLayout(self.carte)
+        self.carte_texte = QLabel()
+        self.carte_texte.setWordWrap(True)
+        self.carte_texte.setTextFormat(Qt.TextFormat.PlainText)
+        self.carte_texte.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        c.addWidget(self.carte_texte)
+        rang = QHBoxLayout()
+        self.oui, self.toujours, self.non = QPushButton("Oui"), QPushButton(), QPushButton("Non")
+        self.oui.setObjectName("Primary")
+        for bouton, reponse in ((self.oui, "oui"), (self.toujours, "toujours"), (self.non, "non")):
+            bouton.setAutoDefault(False)
+            bouton.clicked.connect(lambda _=False, r=reponse: self.repondre_accord(r))
+            rang.addWidget(bouton)
+        rang.addStretch(1)
+        c.addLayout(rang)
+        self.carte.hide()
+        g.addWidget(self.carte)
         saisie = QHBoxLayout()
         self.dire = QLineEdit()
         self.dire.setPlaceholderText("Parlez-lui…")
@@ -160,7 +193,7 @@ class LiberteTab(QWidget):
         album.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.maison.chemin / "album.html"))))
         reglages = QPushButton("Réglages")
         reglages.setToolTip("La taille de son cerveau selon ce PC, sa façon de réfléchir, sa mémoire, sa bibliothèque, "
-                            "son école, son dossier à lui")
+                            "son école, son dossier à lui, Internet et les logiciels que vous lui prêtez")
         reglages.clicked.connect(self.ouvrir_reglages)
         for w in (self.nuit, self.stop, album, ouvrir, reglages, self.voir):
             actions.addWidget(w)
@@ -337,6 +370,7 @@ class LiberteTab(QWidget):
 
     def fini(self, ok, valeur, suite):
         tache, self.tache, self.worker = self.tache, "", None
+        self.montrer_accord(None)       # sa réflexion est finie : plus aucune demande n'attend
         self.repit = REPIT
         if ok:
             suite(valeur)
@@ -383,8 +417,56 @@ class LiberteTab(QWidget):
                     self.esprit.e["lettre"] = courrier["lettre"]
                 if courrier.get("version"):
                     self.esprit.e["version_code"] = ecole.VERSION
-            self.apres_parole(r["appris"], r["corriges"], r["pages"], r["repris"], r["rangement"])
-        self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi), suite)
+            self.apres_parole(r["appris"], r["corriges"], r["pages"], r["repris"], r["rangement"], r["dehors"])
+        self.lancer("parler", lambda arret, suivi: self.esprit.repondre(texte, qui, arret, suivi, accord=self.accord),
+                    suite)
+
+    # ---------------------------------------------------------------- son accord, pour sortir de son dossier
+    # Ce qu'il vient de faire ou de demander hors de son dossier, et ce que Tibo a répondu.
+    DEHORS = {"cherche": "Avec votre accord, il a cherché « {quoi} » sur Internet.",
+              "page": "Avec votre accord, il a lu sur Internet : « {quoi} ».",
+              "suite": "Il a continué sa lecture de « {quoi} » : rien n’est reparti sur Internet.",
+              "rate": "Avec votre accord, il a demandé {quoi} : la page n’a pas pu être lue.",
+              "logiciel": "Avec votre accord, il a ouvert {quoi}.",
+              "panne": "Vous avez dit oui, mais {quoi} ne s’est pas ouvert.",
+              "non": "Vous avez dit non ({quoi}) : rien n’est parti.",
+              "silence": "Sans réponse de vous ({quoi}), rien n’est parti.",
+              "absent": "Personne devant l’écran pour dire oui ({quoi}) : rien n’est parti.",
+              "trop": "Il a déjà beaucoup été sur Internet depuis une heure ({quoi}) : rien n’est parti."}
+
+    def accord(self, demande, arret):
+        """Appelée depuis sa réflexion, qui tourne à côté de l'écran : montre sa demande à Tibo et attend.
+        Rend « oui », « toujours » ou « non » ; rien s'il n'a pas répondu à temps, ou si tout a été arrêté."""
+        attente = {"demande": demande, "fini": threading.Event(), "reponse": ""}
+        self.accord_demande.emit(attente)
+        limite = time.monotonic() + dehors.PATIENCE
+        while not attente["fini"].wait(.1):
+            if arret() or time.monotonic() > limite:
+                attente["fini"].set()               # trop tard pour répondre : c'est non
+                self.accord_demande.emit(None)
+        return attente["reponse"]
+
+    def montrer_accord(self, attente):
+        """Affiche la demande de Liberté qui attend une réponse ; la retire si « attente » est None."""
+        self.attente = attente
+        self.carte.setVisible(attente is not None)
+        if attente is None:
+            return
+        demande = attente["demande"]
+        self.carte_texte.setText(demande["texte"])
+        self.toujours.setText(demande.get("toujours") or "")
+        self.toujours.setVisible(bool(demande.get("toujours")))
+        self.recit.setText("Il attend votre réponse.")
+        QApplication.alert(self.window())           # si la fenêtre est derrière une autre, elle se signale
+
+    def repondre_accord(self, reponse):
+        """Tibo a cliqué : oui, oui toujours, ou non."""
+        attente = self.attente
+        self.montrer_accord(None)
+        if attente is not None and not attente["fini"].is_set():
+            attente["reponse"] = reponse
+            attente["fini"].set()
+            self.recit.setText("Vous avez dit non. Il réfléchit…" if reponse == "non" else "Il y va…")
 
     # Ce qu'il vient de faire dans le dossier qu'il a créé lui-même, tel qu'on le dit sous la conversation.
     A_LUI = {"cree": "Il vient de créer un dossier à lui : « {nom} ».",
@@ -392,16 +474,19 @@ class LiberteTab(QWidget):
              "suite": "Il a continué « {nom} » dans son dossier à lui.",
              "jete": "Il a jeté « {nom} » : ce texte reste dans la corbeille de son dossier."}
 
-    def apres_parole(self, appris=(), corriges=(), pages=(), repris=False, rangement=()):
+    def apres_parole(self, appris=(), corriges=(), pages=(), repris=False, rangement=(), sorties=()):
         e = self.esprit.e
         self.jardin.bulle = ""
         if e["valence"] > .4:
             self.jardin.joie = .8
+        if any(t["fait"] in ("cherche", "page", "suite") for t in sorties):
+            self.jardin.aller_vers("longue-vue")
         if rangement:
             self.jardin.aller_vers("coffre")
         if any(f["fait"] == "cree" for f in rangement):
             self.photo("son dossier")           # une grande étape : elle va dans l'album
-        recit = [*(self.A_LUI[f["fait"]].format(nom=f["nom"]) for f in rangement),
+        recit = [*(self.DEHORS[t["fait"]].format(quoi=lib.court(t["quoi"], 90)) for t in sorties),
+                 *(self.A_LUI[f["fait"]].format(nom=f["nom"]) for f in rangement),
                  *(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
                  *(f"Correction notée dans son carnet, page « {titre} »." for titre in pages),
                  *(["Vos mots sont gardés tels quels dans sa mémoire."] * bool(repris))]
@@ -554,6 +639,7 @@ class LiberteTab(QWidget):
         if self.esprit is None:
             return
         e, page = self.esprit.e, self.panneau.currentIndex()
+        self.jardin.longue_vue = dehors.internet_ouvert()       # sa longue-vue n'est là que si Internet lui est ouvert
 
         def quand(t):
             return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m} à {datetime.fromtimestamp(t):%H:%M}</span><br>"
@@ -624,6 +710,26 @@ class LiberteTab(QWidget):
                     envie += (f"<h3>Son dossier à lui</h3><p style='color:{style.TEXT_MUTED}'>Il peut créer un dossier "
                               "rien qu’à lui et y ranger ce qu’il veut. Il ne l’a pas encore fait : c’est lui qui "
                               "décide quand, et quel nom il lui donne.</p>")
+            # Internet et les logiciels prêtés : ce qui lui est ouvert, et ses dernières demandes avec la réponse.
+            pretes, en_ligne = dehors.logiciels(), dehors.internet_ouvert()
+            if en_ligne or pretes or e["sorties"]:
+                demandes = "".join(
+                    f"<p>{quand(s['t'])}{propre(dehors.GESTES.get(s.get('genre'), 'Demande'))} : "
+                    f"{propre(lib.court(s.get('quoi'), 200))}<br><span style='color:{style.TEXT_MUTED}'>Réponse : "
+                    f"{propre(dehors.ACCORDS.get(s.get('accord'), 'pas de réponse'))}</span></p>"
+                    for s in reversed(dehors.datees(e["sorties"])[-5:]))
+                envie += ("<h3>Internet et logiciels</h3><p>"
+                          + ("Internet lui est ouvert, pour lire seulement : il demande, et vous dites oui ou non."
+                             if en_ligne else "Internet lui est fermé.")
+                          + (" Vous lui prêtez : " + propre(", ".join(f["nom"] for f in pretes)) + "." if pretes
+                             else " Vous ne lui prêtez aucun logiciel.") + "</p>" + demandes
+                          + f"<p style='color:{style.TEXT_MUTED}'>Il ne sort jamais seul de son dossier, et un oui ne "
+                            "vaut que pour la demande affichée. Tout est noté dans son dossier, fichier "
+                            "demandes.txt, les refus aussi.</p>")
+            else:
+                envie += (f"<h3>Internet et logiciels</h3><p style='color:{style.TEXT_MUTED}'>Internet et les logiciels "
+                          "de ce PC lui sont fermés. Vous pouvez les lui ouvrir dans les réglages : il devra vous "
+                          "demander à chaque fois, et vous verrez sa demande avant qu’elle parte.</p>")
             if self.esprit.a_l_ecole():
                 etudes, idees = len(e["etudes"]), len(e["propositions"])
                 envie += (f"<h3>Son école</h3><p>Il a étudié {etudes} {'morceau' if etudes < 2 else 'morceaux'} de son "

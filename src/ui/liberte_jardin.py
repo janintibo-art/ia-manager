@@ -12,6 +12,9 @@ LIEUX = {"caillou": (20, 47, "du caillou"), "mare": (74, 45, "de la mare"), "arb
          "coquillage": (63, 34, "du coquillage")}
 # Le dossier qu'il crée lui-même : un petit coffre, qui n'apparaît dans le jardin que lorsque ce dossier existe.
 COFFRE = (32, 51, "de son coffre")
+# Sa longue-vue : elle n'est là que lorsque Tibo lui a ouvert Internet. Il y regarde le monde, il n'y va pas.
+LONGUE_VUE = (50, 30, "de sa longue-vue")
+A_LUI = {"coffre": COFFRE, "longue-vue": LONGUE_VUE}
 HERBES = [((i * 37.7) % 100, 25 + (i * i * 7.3) % 35, .5 + (i % 5) * .16) for i in range(90)]
 ETOILES = [((i * 61.8) % 100, (i * i * 3.7) % 19, .6 + (i % 3) * .4) for i in range(50)]
 
@@ -28,6 +31,7 @@ class Jardin(QWidget):
         self.bulle = ""
         self.joie = 0.0
         self.actif = False
+        self.longue_vue = False     # vrai quand Tibo lui a ouvert Internet
         self.setMinimumHeight(210)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Le jardin de Liberté")
@@ -49,7 +53,7 @@ class Jardin(QWidget):
         self.but = (x, y)
 
     def aller_vers(self, lieu):
-        x, y, _ = COFFRE if lieu == "coffre" else LIEUX[lieu]
+        x, y, _ = A_LUI.get(lieu) or LIEUX[lieu]
         self.aller(x + (-7 if x > 50 else 7), y + 3)
 
     def a_un_coffre(self):
@@ -112,12 +116,14 @@ class Jardin(QWidget):
         choses = [(y, nom) for nom, (_, y, _) in LIEUX.items()]
         if self.a_un_coffre():
             choses.append((COFFRE[1], "coffre"))
+        if self.longue_vue:
+            choses.append((LONGUE_VUE[1], "longue-vue"))
         if self.etat:
             choses.append((self.etat["y"], ""))
         for _, nom in sorted(choses):
             p.save()
             if nom:
-                x, y, _ = COFFRE if nom == "coffre" else LIEUX[nom]
+                x, y, _ = A_LUI.get(nom) or LIEUX[nom]
                 p.translate(x * self.sx, y * self.sy)
                 self.objet(p, nom, u, s, jour)
             else:
@@ -207,6 +213,14 @@ class Jardin(QWidget):
             trait(p, c("#5e3d28"), .28 * u, (-2.8 * u, -2.4 * u), (2.8 * u, -2.4 * u))
             rond(p, 0, -2.2 * u, .55 * u, .6 * u, c("#e8c66a"))
             rond(p, 0, -2.25 * u, .17 * u, .22 * u, c("#5e3d28"))
+        elif nom == "longue-vue":
+            # Un tube sombre sur trois pieds, tourné vers le ciel, avec une bague de laiton et sa lentille.
+            for x in (-1.7, 0, 1.7):
+                trait(p, c("#4a3a2c"), .4 * u, (0, -3.4 * u), (x * u, 0))
+            trait(p, c("#3d4754"), 1.5 * u, (-2.1 * u, -2.6 * u), (2.0 * u, -5.2 * u))
+            trait(p, c("#d9b35c"), 1.75 * u, (1.5 * u, -4.9 * u), (2.1 * u, -5.25 * u))
+            rond(p, 2.55 * u, -5.55 * u, .5 * u, .72 * u, melange((150, 190, 205), (200, 232, 240), jour))
+            trait(p, c("#d9b35c"), .95 * u, (-2.6 * u, -2.3 * u), (-2.1 * u, -2.6 * u))
         elif nom == "coquillage":
             forme = QPainterPath()
             forme.addEllipse(QPointF(0, -1.4 * u), 2.4 * u, 2.4 * u)

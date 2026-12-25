@@ -1,13 +1,17 @@
 """Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa
-bibliothèque, son école et le dossier qu'il peut créer lui-même."""
+bibliothèque, son école, le dossier qu'il peut créer lui-même, et ce que Tibo lui ouvre hors de son dossier."""
+import sys
+from pathlib import Path
+
 from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout,
-    QWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QProgressBar, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
 )
 
 from src.backend import liberte as lib
+from src.backend import liberte_dehors as dehors
 from src.backend import liberte_ecole as ecole
 from src.backend import liberte_memoire as memoire
 from src.backend import liberte_niveaux as niveaux
@@ -31,6 +35,7 @@ class ReglagesLiberte(QDialog):
         self.telechargement = None
         self.apres = None
         self.liberation = None
+        self.refus_de_pret = ""     # pourquoi le dernier logiciel choisi ne se prête pas, s'il ne se prête pas
         self.setWindowTitle("Les réglages de Liberté")
         self.setMinimumWidth(620)
         # Les réglages défilent au-dessus d'une rangée de boutons fixe : sur un petit écran, tout reste atteignable.
@@ -122,6 +127,34 @@ class ReglagesLiberte(QDialog):
         rang.addStretch(1)
         rang.addWidget(self.a_lui)
         racine.addLayout(rang)
+
+        # Hors de son dossier : fermé tant que Tibo n'a pas coché ou prêté, et toujours par son accord ensuite.
+        titre("Internet et logiciels")
+        self.internet_note = note()
+        self.internet_case = QCheckBox("Il peut me demander d’aller lire sur Internet")
+        self.internet_case.setChecked(settings.get("liberte_internet") == "oui")
+        self.internet_case.toggled.connect(self.choisir_internet)
+        self.redemander = QPushButton("Tout redemander")
+        self.redemander.setToolTip("Retire vos « oui, toujours » : chaque recherche et chaque site repassent par vous")
+        self.redemander.clicked.connect(self.tout_redemander)
+        rang = QHBoxLayout()
+        rang.addWidget(self.internet_case)
+        rang.addStretch(1)
+        rang.addWidget(self.redemander)
+        racine.addLayout(rang)
+        self.logiciels_note = note()
+        self.pretes = QComboBox()
+        self.pretes.setAccessibleName("Les logiciels que vous lui prêtez")
+        self.preter = QPushButton("Prêter un logiciel…")
+        self.preter.clicked.connect(self.choisir_logiciel)
+        self.reprendre = QPushButton("Reprendre")
+        self.reprendre.setToolTip("Ne plus lui prêter le logiciel choisi dans la liste")
+        self.reprendre.clicked.connect(self.reprendre_logiciel)
+        rang = QHBoxLayout()
+        rang.addWidget(self.preter)
+        rang.addWidget(self.pretes, 1)
+        rang.addWidget(self.reprendre)
+        racine.addLayout(rang)
         racine.addStretch(1)
         self.pied = QWidget()
         rang = QHBoxLayout(self.pied)
@@ -143,6 +176,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_reflexion()
         self.montrer_ecole()
         self.montrer_rangement()
+        self.montrer_dehors()
 
     # ---------------------------------------------------------------- ce que le PC permet
     def showEvent(self, event):
@@ -182,6 +216,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_livres()
         self.montrer_ecole()
         self.montrer_rangement()
+        self.montrer_dehors()
         self.agrandir()
 
     def agrandir(self):
@@ -304,7 +339,9 @@ class ReglagesLiberte(QDialog):
         self.change.emit(False)
 
     def montrer_reflexion(self):
-        self.reflexion_note.setText(niveaux.reflexion()["texte"])
+        sans_outils = not niveaux.reflexion()["outils"] and (dehors.internet_ouvert() or dehors.logiciels())
+        self.reflexion_note.setText(niveaux.reflexion()["texte"] + (
+            " Dans cette façon de réfléchir il n’a pas ses outils : ni Internet, ni logiciels." if sans_outils else ""))
 
     def montrer_sens(self):
         installe = niveaux.est_installe(memoire.modele_sens(), self.presents)
@@ -323,7 +360,9 @@ class ReglagesLiberte(QDialog):
         self.livres_note.setText(
             ("Elle est vide. " if not nombre else "1 document. " if nombre == 1 else f"{nombre} documents. ")
             + "Déposez-y des textes (.txt, .md, .pdf, .docx) : il les lira quand il est seul et s’en servira pour "
-              "réfléchir. Il n’a pas Internet : c’est vous qui choisissez ce qu’il lit.")
+              "réfléchir. " + ("Sur Internet aussi, c’est vous qui décidez de ce qu’il lit, en répondant oui ou non."
+                               if dehors.internet_ouvert() else
+                               "Il n’a pas Internet : c’est vous qui choisissez ce qu’il lit."))
 
     def montrer_ecole(self):
         e = self.etat()
@@ -367,6 +406,78 @@ class ReglagesLiberte(QDialog):
         racine, _ = self.rangement()
         if racine is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(racine)))
+
+    # ---------------------------------------------------------------- hors de son dossier
+    def montrer_dehors(self):
+        """Ce qui lui est ouvert hors de son dossier : Internet, et les logiciels prêtés."""
+        libres = dehors.sans_redemander()
+        hors_ligne = bool(settings.get("offline_mode"))
+        self.internet_note.setText(
+            "Fermé tant que la case n’est pas cochée. Ensuite, quand il vous parle (jamais seul), il peut demander à "
+            "chercher ou à lire une page : sa demande s’affiche sous la conversation, telle qu’elle partira, et vous "
+            "répondez oui ou non. Sans réponse, c’est non. Il lit seulement : ni envoi, ni compte, ni achat, ni "
+            "téléchargement, et jamais les appareils de votre maison. Ce qu’il cherche part vers "
+            f"{dehors.web.moteur()} : il sait qu’il ne doit pas y mettre ce que vous lui confiez, mais c’est un "
+            "petit modèle, relisez sa demande avant de dire oui."
+            + (" Vous avez mis toute l’application hors ligne (onglet Connexions) : Internet lui reste fermé."
+               if hors_ligne else "")
+            + (" Sans redemander : " + " ; ".join("ses recherches" if c == "chercher" else c for c in libres)
+               + " (sauf une adresse qu’il a écrite lui-même, et jamais si vous n’êtes pas devant l’écran)."
+               if libres else ""))
+        self.redemander.setVisible(bool(libres))
+        pretes = dehors.logiciels()
+        self.logiciels_note.setText(
+            "Vous pouvez lui prêter des logiciels de ce PC. Quand il vous parle, il peut alors demander à en ouvrir "
+            "un sur votre écran, avec si besoin un texte de son dossier à lui ; vous répondez oui ou non à chaque "
+            "fois. Il choisit seulement lequel : il ne voit pas ce qui s’y passe et ne s’en sert pas lui-même. Les "
+            "invites de commandes et les langages de programmation ne se prêtent pas."
+            + (" " + self.refus_de_pret if self.refus_de_pret else ""))
+        choisi = self.pretes.currentText()
+        self.pretes.clear()
+        self.pretes.addItems([fiche["nom"] for fiche in pretes])
+        if choisi:
+            self.pretes.setCurrentIndex(max(0, self.pretes.findText(choisi)))
+        self.pretes.setVisible(bool(pretes))
+        self.reprendre.setVisible(bool(pretes))
+        self.preter.setEnabled(len(pretes) < dehors.PRETES)
+        self.montrer_reflexion()
+        self.montrer_livres()
+
+    def choisir_internet(self, ouvert):
+        settings.set("liberte_internet", "oui" if ouvert else "")
+        self.montrer_dehors()
+        self.change.emit(False)
+
+    def tout_redemander(self):
+        dehors.tout_redemander()
+        self.montrer_dehors()
+        self.change.emit(False)
+
+    def choisir_logiciel(self):
+        """Tibo choisit un logiciel de son PC, puis le nom sous lequel Liberté le connaîtra."""
+        filtre = "Logiciels (*.exe)" if sys.platform == "win32" else "Tous les fichiers (*)"
+        chemin, _ = QFileDialog.getOpenFileName(self, "Choisir un logiciel à lui prêter", "", filtre)
+        if not chemin:
+            return
+        nom, ok = QInputDialog.getText(self, "Prêter un logiciel", "Sous quel nom Liberté le connaîtra-t-il ?",
+                                       text=dehors.nom_de_logiciel(Path(chemin).stem))
+        if ok:
+            self.preter_logiciel(chemin, nom)
+
+    def preter_logiciel(self, chemin, nom=""):
+        """Prête ce logiciel à Liberté ; s'il ne se prête pas, la raison s'affiche sous la liste."""
+        self.refus_de_pret = dehors.preter(chemin, nom)
+        self.montrer_dehors()
+        if not self.refus_de_pret:
+            self.pretes.setCurrentIndex(self.pretes.count() - 1)
+            self.change.emit(False)
+
+    def reprendre_logiciel(self):
+        if self.pretes.currentText():
+            self.refus_de_pret = ""
+            dehors.reprendre(self.pretes.currentText())
+            self.montrer_dehors()
+            self.change.emit(False)
 
     def choisir_ecole(self, ouverte):
         settings.set("liberte_ecole", "" if ouverte else "non")
