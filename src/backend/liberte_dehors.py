@@ -35,6 +35,8 @@ DESCRIPTIONS = {
                 "demande : il clique oui ou non. demande = le nom du logiciel{avec}",
 }
 AVEC = ", puis si tu veux le mot « avec » et le nom d'un texte de ton dossier à toi, pour l'ouvrir dedans"
+AVEC_OEUVRE = (", puis si tu veux le mot « avec » et le titre d'une de tes œuvres, pour l'ouvrir dedans (une mélodie "
+               "dans un logiciel de musique, une scène dans Blender ou Godot)")
 
 # Ce qu'on lui répond quand l'accord n'est pas venu.
 REPONSES = {
@@ -102,6 +104,16 @@ def nom_de_logiciel(texte):
     return nom_sur(re.sub(r"[,;:]", " ", str(texte or "")), 30)
 
 
+# Le fichier de certains logiciels porte un nom que personne ne dit : « FL64 », « Godot_v4.7.2-stable_win64 ».
+_NOMS_PARLANTS = ((r"^fl(?:64|32)?(?![a-z0-9])|^fl ?studio", "FL Studio"), (r"^blender", "Blender"), (r"godot", "Godot"))
+
+
+def nom_propose(chemin):
+    """Le nom proposé à Tibo quand il prête un logiciel : celui de son fichier, ou celui que tout le monde lui donne."""
+    fichier = Path(re.split(r"[\\/]", str(chemin or ""))[-1]).stem
+    return next((nom for motif, nom in _NOMS_PARLANTS if re.search(motif, fichier.lower())), nom_de_logiciel(fichier))
+
+
 def _cle(nom):
     """« Bloc-notes », « bloc notes » et « BLOC NOTES » désignent le même logiciel."""
     return re.sub(r"[^a-z0-9]+", " ", cle_nom(nom)).strip()
@@ -122,7 +134,7 @@ def logiciels():
 def preter(chemin, nom=""):
     """Tibo prête un logiciel à Liberté, sous un nom. Rend la raison si ce n'est pas possible, sinon rien."""
     chemin = str(chemin or "").strip()
-    nom, liste = nom_de_logiciel(nom or Path(chemin).stem), logiciels()
+    nom, liste = (nom_de_logiciel(nom) if nom else nom_propose(chemin)), logiciels()
     if not chemin or not _cle(nom) or not Path(chemin).is_file():
         return "Ce fichier n'existe pas, ou son nom ne peut pas servir."
     if interdit(chemin):
@@ -147,6 +159,9 @@ def choisir(demande):
     cle, pretes = _cle(tete), sorted(logiciels(), key=lambda f: -len(f["nom"]))
     fiche = next((f for f in pretes if _cle(f["nom"]) == cle), None) or next(
         (f for f in pretes if f" {_cle(f['nom'])} " in f" {cle} "), None)       # « ouvrir le Bloc-notes »
+    if fiche is None:                   # « Godot », prêté sous le nom de son fichier : « Godot_v4.7.2-stable_win64 »
+        proches = [f for f in pretes if _cle(f["nom"]).split()[0] in [m for m in cle.split() if len(m) > 2]]
+        fiche = proches[0] if len(proches) == 1 else None
     reste = re.sub(r"(?i)^(?:(?:mon|le|ce) texte|mon|le)\s+", "", suite[0].strip(" .«»\"'")) if suite else ""
     return (fiche, reste.strip(" «»\"'")) if fiche else (None, "")
 
@@ -188,10 +203,11 @@ def _hors_de_l_exe():
                 pass
 
 
-def lancer(fiche, texte=None):
-    """Ouvre un logiciel prêté sur l'écran de Tibo, avec au plus un texte du dossier de Liberté.
-    Rend la raison si rien ne s'ouvre, sinon rien. Ni commande ni option : de la demande de Liberté, seul le nom
-    du logiciel sert."""
+def lancer(fiche, texte=None, prepare=None):
+    """Ouvre un logiciel prêté sur l'écran de Tibo, avec au plus un texte du dossier de Liberté, ou une de ses
+    œuvres : « prepare » est alors ce que son atelier a préparé pour ce logiciel (atelier.pour).
+    Rend la raison si rien ne s'ouvre, sinon rien. De la demande de Liberté, seul le nom du logiciel sert : aucun
+    de ses mots ne devient une commande ni une option."""
     chemin = Path(fiche["chemin"])
     if interdit(chemin) or not chemin.is_file():
         return "ce logiciel n'est plus là où Tibo l'avait choisi"
@@ -199,7 +215,8 @@ def lancer(fiche, texte=None):
     try:
         with _hors_de_l_exe() as air:
             _OUVERTS.append(subprocess.Popen(
-                [str(chemin)] + ([str(texte)] if texte else []), cwd=str(chemin.parent), shell=False, env=air,
+                [str(chemin)] + (list(prepare) if prepare else [str(texte)] if texte else []),
+                cwd=str(chemin.parent), shell=False, env=air,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     except (OSError, ValueError) as erreur:
         return f"ce logiciel n'a pas voulu s'ouvrir ({web.court(erreur, 120)})"

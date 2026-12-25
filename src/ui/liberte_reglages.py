@@ -1,7 +1,6 @@
 """Les réglages de Liberté : la taille de son cerveau selon le PC, sa façon de réfléchir, sa mémoire, sa
 bibliothèque, son école, le dossier qu'il peut créer lui-même, et ce que Tibo lui ouvre hors de son dossier."""
 import sys
-from pathlib import Path
 
 from PyQt6.QtCore import QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -128,6 +127,20 @@ class ReglagesLiberte(QDialog):
         rang.addWidget(self.a_lui)
         racine.addLayout(rang)
 
+        titre("Son atelier")
+        self.atelier_note = note()
+        self.atelier_case = QCheckBox("Il peut composer des mélodies et construire des scènes en 3D")
+        self.atelier_case.setChecked(lib.atelier.ouvert())
+        self.atelier_case.toggled.connect(self.choisir_atelier)
+        self.son_atelier = QPushButton("Ouvrir son atelier")
+        self.son_atelier.setToolTip("Ses mélodies (fichiers .mid) et ses scènes (projets Godot, fichiers Blender)")
+        self.son_atelier.clicked.connect(self.ouvrir_atelier)
+        rang = QHBoxLayout()
+        rang.addWidget(self.atelier_case)
+        rang.addStretch(1)
+        rang.addWidget(self.son_atelier)
+        racine.addLayout(rang)
+
         # Hors de son dossier : fermé tant que Tibo n'a pas coché ou prêté, et toujours par son accord ensuite.
         titre("Internet et logiciels")
         self.internet_note = note()
@@ -176,6 +189,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_reflexion()
         self.montrer_ecole()
         self.montrer_rangement()
+        self.montrer_atelier()
         self.montrer_dehors()
 
     # ---------------------------------------------------------------- ce que le PC permet
@@ -216,6 +230,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_livres()
         self.montrer_ecole()
         self.montrer_rangement()
+        self.montrer_atelier()
         self.montrer_dehors()
         self.agrandir()
 
@@ -407,6 +422,37 @@ class ReglagesLiberte(QDialog):
         if racine is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(racine)))
 
+    # ---------------------------------------------------------------- son atelier
+    def atelier(self):
+        """Son atelier, tel qu'il est sur le disque : il ne prend pas le nom du dossier que Liberté a créé lui-même."""
+        e = self.etat()
+        etat = (e.get("rangement") or {}) if e else {"nom": lib.rangement.retrouver(self.maison.chemin)}
+        a_lui = lib.rangement.Rangement(self.maison.chemin, etat if isinstance(etat, dict) else {})
+        return lib.atelier.Atelier(self.maison.chemin, a_lui)
+
+    def montrer_atelier(self):
+        atelier = self.atelier()
+        oeuvres = atelier.oeuvres()
+        melodies = sum(1 for o in oeuvres if o["genre"] == "melodie")
+        self.atelier_note.setText(
+            "Il y écrit des notes ou des formes, et son programme en fait de vrais fichiers : une mélodie (fichier "
+            ".mid) pour FL Studio ou un autre logiciel de musique, une scène en 3D pour Godot et pour Blender. Il "
+            "n’écrit aucun programme et ne pilote aucun logiciel : il n’entend pas et ne voit pas ce qu’il crée, "
+            "c’est vous qui lui direz ce que cela donne. Prêtez-lui ces logiciels ci-dessous s’il doit pouvoir vous "
+            "proposer d’y ouvrir une œuvre."
+            + (f" Il a composé {melodies} mélodie{'s' if melodies > 1 else ''} et construit "
+               f"{len(oeuvres) - melodies} scène{'s' if len(oeuvres) - melodies > 1 else ''}." if oeuvres else ""))
+        self.son_atelier.setEnabled(atelier.existe())
+
+    def choisir_atelier(self, ouvert):
+        settings.set("liberte_atelier", "" if ouvert else "non")
+        self.change.emit(False)
+
+    def ouvrir_atelier(self):
+        atelier = self.atelier()
+        if atelier.existe():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(atelier.racine())))
+
     # ---------------------------------------------------------------- hors de son dossier
     def montrer_dehors(self):
         """Ce qui lui est ouvert hors de son dossier : Internet, et les logiciels prêtés."""
@@ -428,9 +474,9 @@ class ReglagesLiberte(QDialog):
         pretes = dehors.logiciels()
         self.logiciels_note.setText(
             "Vous pouvez lui prêter des logiciels de ce PC. Quand il vous parle, il peut alors demander à en ouvrir "
-            "un sur votre écran, avec si besoin un texte de son dossier à lui ; vous répondez oui ou non à chaque "
-            "fois. Il choisit seulement lequel : il ne voit pas ce qui s’y passe et ne s’en sert pas lui-même. Les "
-            "invites de commandes et les langages de programmation ne se prêtent pas."
+            "un sur votre écran, avec si besoin un texte de son dossier à lui ou une œuvre de son atelier ; vous "
+            "répondez oui ou non à chaque fois. Il choisit seulement lequel : il ne voit pas ce qui s’y passe et ne "
+            "s’en sert pas lui-même. Les invites de commandes et les langages de programmation ne se prêtent pas."
             + (" " + self.refus_de_pret if self.refus_de_pret else ""))
         choisi = self.pretes.currentText()
         self.pretes.clear()
@@ -460,7 +506,7 @@ class ReglagesLiberte(QDialog):
         if not chemin:
             return
         nom, ok = QInputDialog.getText(self, "Prêter un logiciel", "Sous quel nom Liberté le connaîtra-t-il ?",
-                                       text=dehors.nom_de_logiciel(Path(chemin).stem))
+                                       text=dehors.nom_propose(chemin))
         if ok:
             self.preter_logiciel(chemin, nom)
 

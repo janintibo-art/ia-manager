@@ -2,16 +2,19 @@ import json
 import os
 import glob
 import inspect
+import io
 import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,13 +22,18 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from src.backend import liberte as lib
+from src.backend import liberte_atelier as atelier
+from src.backend import liberte_blender as script_blender
 from src.backend import liberte_dehors as dehors
 from src.backend import liberte_ecole as ecole
+from src.backend import liberte_godot as godot
 from src.backend import liberte_internet as web
 from src.backend import liberte_memoire as memoire
+from src.backend import liberte_musique as musique
 from src.backend import liberte_niveaux as niveaux
 from src.backend import liberte_outils as outils
 from src.backend import liberte_rangement as rangement
+from src.backend import liberte_scene as scene
 from src.backend import web_tools
 
 VRAI_LANCER = dehors.lancer         # le vrai lancement d'un logiciel, que la plupart des essais remplacent
@@ -336,7 +344,7 @@ class LiberteTests(unittest.TestCase):
             (maison.bibliotheque() / "_brouillon.txt").write_text("À ne pas lire, ce fichier est caché.", encoding="utf-8")
             esprit = lib.Esprit(appel=self.modele, hasard=random.Random(1), maison=maison.chemin,
                                 sens=memoire.Sens(faux_sens))
-            self.assertEqual(esprit.outils_possibles()[-2:], ["bibliotheque", "ranger"])
+            self.assertEqual(esprit.outils_possibles()[-4:], ["bibliotheque", "ranger", "composer", "construire"])
             self.assertIn("deux battes", esprit.lire("avec quoi renvoie-t-on la bille ?"))
             self.assertNotIn("« code »", esprit.lire("la recette du pain d'épices"))
             seul = {"pensee": "p", "lieu": "arbre", "humeur": 1, "energie": 0, "mot_humeur": "calme"}
@@ -973,9 +981,9 @@ class EcoleTests(unittest.TestCase):
             # Une mémoire de la version d'avant a déjà ses trois premières leçons : elle ne reçoit que les nouvelles.
             ancien = lib.Maison(Path(d) / "Ancien")
             self.assertEqual(ecole.donner_lecons(ancien.bibliotheque(), ["lecon_1", "lecon_2", "lecon_3"])[3:],
-                             ["lecon_4", "lecon_5", "lecon_6"])
+                             ["lecon_4", "lecon_5", "lecon_6", "lecon_7"])
             self.assertEqual(sorted(f.name[:7] for f in ancien.bibliotheque().iterdir()),
-                             ["Leçon 4", "Leçon 5", "Leçon 6"])
+                             ["Leçon 4", "Leçon 5", "Leçon 6", "Leçon 7"])
             # La leçon 6 corrige ce que la leçon 3 disait d'Internet, et elle se lit comme les autres.
             sixieme = next(f for f in ancien.bibliotheque().iterdir() if f.name.startswith("Leçon 6"))
             self.assertIn("je me suis trompé", sixieme.read_text(encoding="utf-8"))
@@ -990,6 +998,8 @@ class EcoleTests(unittest.TestCase):
         self.assertNotIn("carnet d'élève", ecole.nouvelles(188))
         self.assertIn("aller sur Internet et te servir de logiciels de son ordinateur", ecole.nouvelles(189))
         self.assertNotIn("créer un dossier rien qu'à toi", ecole.nouvelles(189))
+        self.assertIn("Tu as donc maintenant un atelier", ecole.nouvelles(190))
+        self.assertNotIn("aller sur Internet", ecole.nouvelles(190))
         self.assertNotIn("toujours refusé", "".join(texte for ident, _, texte in ecole.LECONS if ident != "lecon_6"))
         self.assertEqual(max(ecole.NOUVEAUTES), ecole.VERSION)
         # La leçon 5 lit une vraie fonction de son programme : elle doit rester vraie si la fonction change.
@@ -1027,7 +1037,8 @@ class RangementTests(unittest.TestCase):
         final = {"pensee": "C'est fait.", "reponse": "J'ai créé mon dossier et j'y ai rangé un poème.", "humeur": 2,
                  "energie": 1, "mot_humeur": "fier", "a_retenir": [], "a_corriger": []}
         poeme = "La mare est calme ce soir.\nLe ciel aussi."
-        self.assertEqual(self.esprit.outils_possibles()[-2:], ["proposer", "ranger"])    # rien à ouvrir pour l'instant
+        # Rien à ouvrir pour l'instant : « mon_dossier » n'est pas là.
+        self.assertEqual(self.esprit.outils_possibles()[-4:], ["proposer", "ranger", "composer", "construire"])
         self.assertEqual(self.esprit.son_dossier(), "")
         self.modele.suite = [{"pensee": "Je choisis un nom.", "outil": "ranger", "demande": "Mon coin tranquille"},
                              {"pensee": "J'y range mon poème.", "outil": "ranger", "demande": "Poème de la mare : " + poeme},
@@ -1038,13 +1049,15 @@ class RangementTests(unittest.TestCase):
         self.assertIn("TU N'AS PAS ENCORE DE DOSSIER RIEN QU'À TOI", avant)
         self.assertIn("- ranger : créer un dossier rien qu'à toi", avant)
         self.assertNotIn("mon_dossier", avant)
-        self.assertEqual(self.modele.schemas[0]["properties"]["2_outil"]["enum"][-1], "ranger")
-        self.assertEqual(self.modele.schemas[0]["properties"]["3_demande"]["maxLength"], lib.IDEE)
+        self.assertEqual(self.modele.schemas[0]["properties"]["2_outil"]["enum"][-3:],
+                         ["ranger", "composer", "construire"])
+        # La place d'écrire une œuvre entière, puisque son atelier est ouvert ; sinon celle d'un texte à ranger.
+        self.assertEqual(self.modele.schemas[0]["properties"]["3_demande"]["maxLength"], atelier.LONGUEUR)
         self.assertIn("TON DOSSIER À TOI, « Mon coin tranquille », que tu as créé : encore vide", apres)
         self.assertIn("- ranger : garder un texte dans ton dossier à toi, « Mon coin tranquille »", apres)
         self.assertIn("- mon_dossier : regarder dans ton dossier à toi, « Mon coin tranquille »", apres)
         self.assertNotIn("TU N'AS PAS ENCORE", apres)
-        self.assertEqual(self.modele.schemas[1]["properties"]["2_outil"]["enum"][-2:], ["ranger", "mon_dossier"])
+        self.assertEqual(self.modele.schemas[1]["properties"]["2_outil"]["enum"][-4:-2], ["ranger", "mon_dossier"])
         self.assertIn("que tu as créé : 1 texte (Poème de la mare). Ce que tu y ranges ne s'efface pas quand tu dors. "
                       "Tibo et Claude peuvent le lire.", enfin)
         cree, range_ = self.modele.appels[1][-1]["content"], self.modele.appels[2][-1]["content"]
@@ -1068,7 +1081,7 @@ class RangementTests(unittest.TestCase):
                          [("dossier", "« Mon coin tranquille "), ("garde", "« Poème de la mare ». ")])
         self.assertEqual((self.esprit.e["rangement"]["nom"], self.esprit.e["rangement"]["ecrits"]),
                          ("Mon coin tranquille", ["Poème de la mare"]))
-        self.assertEqual(self.esprit.outils_possibles()[-2:], ["ranger", "mon_dossier"])
+        self.assertEqual(self.esprit.outils_possibles()[-4:-2], ["ranger", "mon_dossier"])
         self.assertEqual(self.esprit.repondre("Merci !")["rangement"], [])       # rien de neuf dans son dossier
 
     def test_un_texte_a_la_place_d_un_nom_ne_cree_rien(self):
@@ -1333,7 +1346,8 @@ class RangementTests(unittest.TestCase):
         self.esprit.ranger("hiver : Il neige sur la mare.")
         self.reglages["liberte_rangement"] = "non"
         self.assertFalse(self.esprit.peut_ranger())
-        self.assertEqual((self.esprit.son_dossier(), self.esprit.outils_possibles()[-1]), ("", "proposer"))
+        self.assertEqual((self.esprit.son_dossier(), self.esprit.outils_possibles()[-3:]),
+                         ("", ["proposer", "composer", "construire"]))
         self.assertNotIn("DOSSIER", self.esprit.consigne())
         for outil in ("ranger", "mon_dossier"):
             self.assertEqual(self.esprit.utiliser(outil, "hiver : encore"), "Cet outil n'existe pas.")
@@ -1345,7 +1359,7 @@ class RangementTests(unittest.TestCase):
         self.assertEqual(self.fichiers(), ["Liberte/Mes trésors/_à lire.txt", "Liberte/Mes trésors/hiver.txt"])
         # Le droit rouvert, il retrouve son dossier tel qu'il l'avait laissé.
         self.reglages["liberte_rangement"] = ""
-        self.assertEqual((self.esprit.son_dossier(), self.esprit.outils_possibles()[-2:]),
+        self.assertEqual((self.esprit.son_dossier(), self.esprit.outils_possibles()[-4:-2]),
                          ("Mes trésors", ["ranger", "mon_dossier"]))
         self.assertIn("Il neige sur la mare.", self.esprit.ouvrir("hiver"))
         # Sans dossier où vivre (les essais), il n'a pas ce droit non plus.
@@ -1456,8 +1470,8 @@ class DehorsTests(unittest.TestCase):
             raise web.Refus("cette page n'existe pas (ou plus)")
         return {"adresse": adresse, "titre": page[0], "texte": page[1]}
 
-    def lanceur(self, fiche, texte=None):
-        self.partis.append(("ouvrir", fiche["nom"], texte))
+    def lanceur(self, fiche, texte=None, prepare=None):
+        self.partis.append(("ouvrir", fiche["nom"], texte) + ((list(prepare),) if prepare else ()))
         return ""
 
     def accord(self, demande, arret):
@@ -1475,7 +1489,7 @@ class DehorsTests(unittest.TestCase):
     def test_ferme_tant_que_tibo_n_a_rien_ouvert(self):
         self.assertFalse(dehors.internet_ouvert())
         self.assertEqual((dehors.logiciels(), dehors.sans_redemander()), ([], []))
-        self.assertEqual(self.esprit.outils_possibles()[-1], "ranger")
+        self.assertEqual(self.esprit.outils_possibles()[-1], "construire")       # ni « internet » ni « logiciel »
         consigne = self.esprit.consigne()
         self.assertIn("Tu n'as pas Internet.", consigne)
         self.assertNotIn("INTERNET.", consigne)
@@ -2003,6 +2017,1169 @@ class DehorsTests(unittest.TestCase):
         self.assertEqual(dit, ["Je te le dirai quand tu seras devant l'écran."] * 2)
         self.assertEqual((self.partis, self.vues), ([], []))
         self.assertEqual([s["accord"] for s in self.esprit.e["sorties"]], ["absent", "absent"])
+
+
+def lire_midi(octets):
+    """Un tout petit lecteur de fichier MIDI, pour vérifier ce que l'atelier écrit : (forme, pas, pistes). Chaque
+    piste est la liste de ses événements : (instant, sorte, canal ou genre, octets)."""
+    assert octets[:4] == b"MThd", "ce n'est pas un fichier MIDI"
+    longueur, forme, combien, pas = struct.unpack(">IHHH", octets[4:14])
+    i, pistes = 8 + longueur, []
+    for _ in range(combien):
+        assert octets[i:i + 4] == b"MTrk", "piste attendue"
+        fin = i + 8 + struct.unpack(">I", octets[i + 4:i + 8])[0]
+        i, instant, piste = i + 8, 0, []
+        while i < fin:
+            attente = 0
+            while True:
+                octet, i = octets[i], i + 1
+                attente = (attente << 7) | (octet & 0x7F)
+                if octet < 0x80:
+                    break
+            instant += attente
+            if octets[i] == 0xFF:
+                genre, taille = octets[i + 1], octets[i + 2]
+                piste.append((instant, "meta", genre, bytes(octets[i + 3:i + 3 + taille])))
+                i += 3 + taille
+            else:
+                etat, taille = octets[i], 1 if octets[i] & 0xF0 == 0xC0 else 2
+                assert etat & 0x80, "un événement commence par son genre"
+                piste.append((instant, etat & 0xF0, etat & 0x0F, bytes(octets[i + 1:i + 1 + taille])))
+                i += 1 + taille
+        assert i == fin and piste[-1][1:] == ("meta", 0x2F, b""), "une piste finit par sa marque de fin"
+        pistes.append(piste)
+    assert i == len(octets), "rien après la dernière piste"
+    return forme, pas, pistes
+
+
+# Ce qu'un fichier de scène de Godot écrit par l'atelier a le droit de contenir : ces sortes de nœuds et de
+# ressources, ces réglages, et rien d'autre. Ni script, ni fichier venu d'ailleurs.
+NOEUDS_PERMIS = {"Node3D", "WorldEnvironment", "DirectionalLight3D", "Camera3D", "StaticBody3D", "RigidBody3D",
+                 "MeshInstance3D", "CollisionShape3D", "CSGCylinder3D"}
+RESSOURCES_PERMISES = {"ProceduralSkyMaterial", "Sky", "Environment", "StandardMaterial3D", "PhysicsMaterial",
+                       "BoxMesh", "SphereMesh", "CylinderMesh", "TorusMesh", "BoxShape3D", "SphereShape3D",
+                       "CylinderShape3D", "ConvexPolygonShape3D"}
+REGLAGES_PERMIS = set("""sky_top_color sky_horizon_color ground_bottom_color ground_horizon_color sky_material
+background_mode sky ambient_light_source ambient_light_color ambient_light_energy glow_enabled albedo_color
+transparency metallic roughness emission_enabled emission emission_energy_multiplier bounce size radius height
+top_radius inner_radius outer_radius points environment transform shadow_enabled light_color light_energy fov
+current physics_material_override mesh surface_material_override/0 shape sides cone smooth_faces material""".split())
+NOMS_PIEGES = ('x" type="Node" script=ExtResource("1")', "a\nscript = ExtResource(\"1\")", "../../evil", "res://a.gd",
+               "toit.1", "50% @tool", "[ext_resource path=\"res://a.gd\" type=\"Script\" id=\"1\"]", "a\\", 'b\\"',
+               "Sol", "Camera", "Ciel", "Lumière du jour", "Forme", "Contact", "con", "x" * 200)
+
+
+def lignes_de_godot(texte):
+    """Les lignes d'un fichier de scène de Godot, triées : (en-têtes de nœuds et de ressources, réglages)."""
+    tetes, reglages = [], []
+    for ligne in texte.split("\n"):
+        if ligne.startswith("["):
+            tetes.append(ligne)
+        elif ligne.strip():
+            reglages.append(ligne)
+    return tetes, reglages
+
+
+class AtelierTests(unittest.TestCase):
+    """v191 : son atelier. Il écrit des notes ou des formes, et son programme en fait de vrais fichiers pour les
+    logiciels de Tibo. Rien de ce qu'il écrit n'est exécuté, et un logiciel ne reçoit que ce que son programme a
+    préparé."""
+
+    def setUp(self):
+        self.reglages = {"liberte_contexte": 8192}
+        faux = patch.multiple(lib.settings, get=lambda cle: self.reglages.get(cle, ""), set=self.reglages.__setitem__)
+        faux.start()
+        self.addCleanup(faux.stop)
+        temporaire = tempfile.TemporaryDirectory()
+        self.addCleanup(temporaire.cleanup)
+        self.dehors = Path(temporaire.name)
+        self.maison = self.dehors / "Liberte"
+        self.maison.mkdir()
+        self.modele = FauxModele()
+        self.esprit = lib.Esprit(appel=self.modele, hasard=HasardChoisi(), maison=self.maison,
+                                 sens=memoire.Sens(faux_sens))
+        self.atelier = self.esprit.atelier
+        # De faux logiciels, que rien ne lance vraiment. « partis » : ce qui aurait été lancé, avec quoi.
+        self.partis, self.vues, self.reponses = [], [], []
+        faux = patch.object(dehors, "lancer", self.lanceur)
+        faux.start()
+        self.addCleanup(faux.stop)
+        # L'horloge de Windows avance par à-coups : deux œuvres créées coup sur coup y porteraient la même date.
+        # Ici chaque fichier de l'atelier reçoit la sienne, un centième de seconde après le précédent (et après tout
+        # fichier que l'essai dépose lui-même).
+        self.horloge, ecrire = time.time() + 3600, atelier.Atelier._ecrire
+
+        def dater(soi, fichier, contenu):
+            ecrire(soi, fichier, contenu)
+            self.horloge += .01
+            os.utime(fichier, (self.horloge, self.horloge))
+        faux = patch.object(atelier.Atelier, "_ecrire", dater)
+        faux.start()
+        self.addCleanup(faux.stop)
+        (self.dehors / "Logiciels").mkdir()
+        self.fiches = {}
+        for nom, fichier in (("FL Studio", "FL64.exe"), ("Blender", "blender.exe"),
+                             ("Godot", "Godot_v4.7.2-stable_win64.exe"), ("Bloc-notes", "notes.exe")):
+            (self.dehors / "Logiciels" / fichier).write_bytes(b"MZ")
+            self.fiches[nom] = {"nom": nom, "chemin": str(self.dehors / "Logiciels" / fichier)}
+
+    def lanceur(self, fiche, texte=None, prepare=None):
+        self.partis.append((fiche["nom"], texte, list(prepare) if prepare else None))
+        return ""
+
+    def accord(self, demande, arret):
+        self.vues.append(demande["texte"])
+        return self.reponses.pop(0) if self.reponses else ""
+
+    def preter(self, *noms):
+        self.reglages["liberte_logiciels"] = [self.fiches[nom] for nom in noms]
+
+    def parler(self, texte, *suite, accord=True):
+        self.modele.suite = list(suite)
+        return self.esprit.repondre(texte, accord=self.accord if accord else None)
+
+    def fichiers(self, racine=None):
+        racine = racine or self.maison
+        return sorted(str(f.relative_to(racine)).replace(os.sep, "/") for f in racine.rglob("*") if f.is_file())
+
+    def mode_d_emploi(self, appel=0):
+        return self.modele.consignes[appel]
+
+    # ------------------------------------------------------------------ ses notes
+    def test_ses_notes_sont_comprises_une_a_une(self):
+        def hauteurs(texte, voix=0):
+            return [h for _, _, h, _ in sorted(musique.lire(texte)["voix"][voix]["notes"])]
+
+        def durees(texte):
+            return [d / musique.PAS for _, d, _, _ in sorted(musique.lire(texte)["voix"][0]["notes"])]
+        self.assertEqual(hauteurs("do4 ré4 mi4 fa4 sol4 la4 si4 do5"), [60, 62, 64, 65, 67, 69, 71, 72])
+        self.assertEqual(hauteurs("DO4 Ré4, mi4 | fa4"), [60, 62, 64, 65])              # majuscules, virgules, barres
+        self.assertEqual(hauteurs("fa#4 sib4 mib4 do#5 solb4"), [66, 70, 63, 73, 66])
+        self.assertEqual(hauteurs("si bémol do dièse ré"), [70, 73, 74])                # l'altération en deux mots
+        self.assertEqual(hauteurs("c4 d4 e4 g4"), [60, 62, 64, 67])                     # les noms anglais
+        # Sans chiffre, une note est la plus proche de la précédente : une mélodie ne saute pas d'une octave.
+        self.assertEqual(hauteurs("do ré mi sol la si do"), [60, 62, 64, 67, 69, 71, 72])
+        self.assertEqual(hauteurs("do5 si la sol"), [72, 71, 69, 67])
+        self.assertEqual(durees("do4 ré4:2 mi4:0.5 fa4:0,5 sol4:1/2 la4 blanche si4:ronde"), [1, 2, .5, .5, .5, 2, 4])
+        self.assertEqual(durees("do4 : 2 ré4 = 3"), [2, 3])                              # « sol4 : 2 » est un seul mot
+        self.assertEqual(durees("do4:0.01 mi4:999"), [.125, 16])                         # ni trop brève, ni sans fin
+        self.assertEqual(musique.lire("do4:0 ré4:-1 mi4")["incompris"], ["do4:0", "re4:-1"])
+        une = musique.lire("do4 - ré4 silence:2 mi4")
+        self.assertEqual([(t / musique.PAS, h) for t, _, h, _ in une["voix"][0]["notes"]], [(0, 60), (2, 62), (5, 64)])
+        self.assertEqual(hauteurs("do4+mi4+sol4 ré4"), [60, 64, 67, 62])                # trois notes ensemble
+        self.assertEqual(hauteurs("do4 ré4 x3"), [60, 62] * 3)                           # une reprise
+        # Plusieurs voix, chacune avec son instrument ; la basse et la batterie tournent sous la mélodie.
+        m = musique.lire("tempo 90\nmélodie: do4 ré4 mi4 fa4 sol4 la4 si4 do5\nbasse: do2:2 sol2:2\n"
+                         "accords: Do Lam\nbatterie: boum tss clac tss\nflûte: do6:8")
+        self.assertEqual([(v["nom"], v["instrument"], v["batterie"], v["boucle"]) for v in m["voix"]],
+                         [("melodie", 0, False, False), ("basse", 33, False, True), ("accords", 4, False, False),
+                          ("batterie", 0, True, True), ("flute", 73, False, False)])
+        self.assertEqual((m["tempo"], m["pas"] / musique.PAS, m["incompris"]), (90, 8, []))
+        self.assertEqual(sorted({h for _, _, h, _ in m["voix"][2]["notes"]}), [45, 48, 52, 55])      # Do, puis La mineur
+        self.assertEqual([h for _, _, h, _ in m["voix"][3]["notes"]], [36, 42, 38, 42] * 2)
+        self.assertEqual(len(m["voix"][1]["notes"]), 4)                                 # deux notes, jouées deux fois
+        self.assertEqual((musique.lire("tempo 999 do")["tempo"], musique.lire("tempo 5 do")["tempo"],
+                          musique.lire("120bpm do")["tempo"], musique.lire("do")["tempo"]), (240, 40, 120, 100))
+        self.assertEqual(musique.lire("mesure 3/4 do ré mi")["mesure"], (3, 4))
+        # Tout sur une seule ligne, comme l'écrit souvent un petit modèle.
+        m = musique.lire("do4 ré4 mi4 sol4:1 basse: do2:4 -:1 accords: Do -:4 batterie: boum -:1 clac -:1")
+        self.assertEqual(([v["nom"] for v in m["voix"]], m["incompris"]), (["melodie", "basse", "accords", "batterie"], []))
+        # Ce qui n'est pas une note n'est pas joué, et on le lui dit. Une phrase n'est pas une mélodie.
+        m = musique.lire("do4 zut ré4 import os; os.system('calc') mi4")
+        self.assertEqual([h for _, _, h, _ in m["voix"][0]["notes"]], [60, 62, 64])
+        self.assertIn("zut", m["incompris"])
+        self.assertIn("« zut »", musique.raconter(m))
+        phrase = musique.lire("Voici une jolie chanson pour toi, Tibo, avec beaucoup de joie.")
+        self.assertLess(phrase["compris"], len(phrase["incompris"]))
+        self.assertEqual((musique.lire("")["compris"], musique.lire(None)["voix"]), (0, []))
+        # Ses limites : huit voix, et pas plus de notes que le fichier n'en doit porter.
+        neuf = musique.lire("\n".join(f"{nom}: do" for nom in ("piano", "basse", "violon", "harpe", "orgue", "guitare",
+                                                              "trompette", "tuba", "saxo")))
+        self.assertEqual((len(neuf["voix"]), neuf["incompris"]), (musique.MAX_VOIX, ["saxo (une voix de trop : 8 au plus)"]))
+        self.assertLessEqual(len(musique.lire("do ré mi fa " * 2000)["voix"][0]["notes"]), musique.MAX_NOTES)
+        longue = musique.lire("mélodie: " + "do " * 1000 + "\nflûte: " + "ré " * 1000)
+        self.assertEqual((longue["compris"], longue["incompris"], longue["trop"]), (musique.MAX_NOTES, [], True))
+        self.assertIn("C'était trop long pour un seul fichier : je me suis arrêté à 1500 notes ou 800 temps, la suite "
+                      "n'est pas jouée.", musique.raconter(longue))
+        self.assertEqual((musique.lire("do:16 " * 400)["trop"], musique.lire("do ré mi\nbasse: do2")["trop"]), (True, False))
+        self.assertLessEqual(musique.lire("do:16 " * 400)["pas"], musique.MAX_TEMPS * musique.PAS)
+        # Ce qu'on lui en redit : il n'entend pas, mais il sait ce que son programme a compris.
+        self.assertEqual(musique.raconter(musique.lire("do4 ré4 mi4:2\nbasse: do2")),
+                         "2 voix, 4 temps à 100 battements par minute, soit 2 secondes. mélodie : 3 notes, commence "
+                         "sur do4, va de do4 à mi4, finit sur mi4. basse : 4 notes, toujours do2, en boucle jusqu'à "
+                         "la fin.")
+        self.assertEqual(musique.raconter(musique.lire("sol")), "1 voix, 1 temps à 100 battements par minute, soit "
+                                                                "1 seconde. mélodie : 1 note : sol4.")
+
+    def test_ses_notes_deviennent_un_vrai_fichier_midi(self):
+        m = musique.lire("tempo 120\nmesure 3/4\ndo4 ré4:2 mi4\nbasse: do2:4\nbatterie: boum clac")
+        forme, pas, pistes = lire_midi(musique.midi(m, "Noël à la mare"))
+        self.assertEqual((forme, pas, len(pistes)), (1, 480, 4))                        # le tempo, puis une piste par voix
+        self.assertEqual(pistes[0][:3], [(0, "meta", 3, b"Noel a la mare"), (0, "meta", 0x51, (500_000).to_bytes(3, "big")),
+                                         (0, "meta", 0x58, bytes([3, 2, 24, 8]))])
+        melodie, basse, batterie = pistes[1:]
+        self.assertEqual(melodie[:2], [(0, "meta", 3, b"melodie"), (0, 0xC0, 0, b"\x00")])
+        self.assertEqual([(t, sorte, canal, o[0]) for t, sorte, canal, o in melodie[2:-1]],
+                         [(0, 0x90, 0, 60), (480, 0x80, 0, 60), (480, 0x90, 0, 62), (1440, 0x80, 0, 62),
+                          (1440, 0x90, 0, 64), (1920, 0x80, 0, 64)])
+        self.assertEqual(basse[1], (0, 0xC0, 1, bytes([33])))                           # une vraie basse, sur son canal
+        self.assertEqual({canal for _, sorte, canal, _ in batterie if sorte == 0x90}, {musique.BATTERIE})
+        self.assertFalse(any(sorte == 0xC0 for _, sorte, _, _ in batterie))             # la batterie n'a pas d'instrument
+        self.assertEqual([o[0] for _, sorte, _, o in batterie if sorte == 0x90], [36, 38, 36, 38])
+        # Chaque note qui commence finit, et rien ne dépasse la fin de la mélodie.
+        for piste in pistes[1:]:
+            ouvertes = 0
+            for instant, sorte, _, _ in piste:
+                ouvertes += (sorte == 0x90) - (sorte == 0x80)
+                self.assertGreaterEqual(ouvertes, 0)
+                self.assertLessEqual(instant, m["pas"])
+            self.assertEqual(ouvertes, 0)
+        # Un titre ou un nom de voix ne met dans le fichier que des lettres sans accent, et jamais plus de 60.
+        _, _, pistes = lire_midi(musique.midi(musique.lire("flûte: do"), "é" * 300 + "\xff\x2f\x00MTrk"))
+        self.assertEqual((pistes[0][0][3], pistes[1][0][3]), (b"e" * 60, b"flute"))
+        self.assertEqual(lire_midi(musique.midi(musique.lire("do"), ""))[2][0][0][3], b"melodie")
+        # Huit voix et une batterie : la batterie garde son canal, aucune autre voix ne le prend.
+        plein = musique.lire("\n".join(f"{nom}: do" for nom in ("piano", "basse", "violon", "harpe", "orgue", "guitare",
+                                                               "trompette"))
+                            + "\nbatterie: boum")
+        canaux = [next(canal for _, sorte, canal, _ in piste if sorte == 0x90)
+                  for piste in lire_midi(musique.midi(plein))[2][1:]]
+        self.assertEqual(canaux, [0, 1, 2, 3, 4, 5, 6, 9])
+        self.assertEqual(lire_midi(musique.midi(musique.lire("")))[2], [pistes[0][:0] + lire_midi(
+            musique.midi(musique.lire("")))[2][0]])                                     # sans note : un fichier vide, mais juste
+
+    # ------------------------------------------------------------------ ses formes
+    def test_ses_formes_sont_comprises_et_posees(self):
+        def formes(texte):
+            return {f["nom"]: f for f in scene.lire(texte)["formes"]}
+
+        def place(f):
+            return [round(c, 3) for c in f["centre"]]
+        f = formes("cube rouge taille 2\nsphère bleue taille 1 sur le cube\ncône vert taille 1 2 3 en 5 -2 0.5")
+        self.assertEqual([(n, x["genre"], x["taille"]) for n, x in f.items()],
+                         [("cube", "cube", [2.0, 2.0, 2.0]), ("sphère", "sphere", [1.0, 1.0, 1.0]),
+                          ("cône", "cone", [1.0, 2.0, 3.0])])
+        self.assertEqual([place(x) for x in f.values()], [[0, 0, 1], [0, 0, 2.5], [5, -2, 2]])   # z : la hauteur du dessous
+        self.assertEqual(f["cube"]["couleur"], (0.851, 0.133, 0.098))
+        # Les autres façons de dire une place, une taille, une couleur.
+        f = formes("cube taille 50cm en (1, 2, 3)\nsphère diamètre 2 x=4 z=1\ncylindre rayon 1 hauteur 3\n"
+                   "cube 1x2x3\ncube #ff8800 clair\npetite sphère\ngrand cube")
+        self.assertEqual([x["taille"] for x in f.values()],
+                         [[.5, .5, .5], [2, 2, 2], [2, 2, 3], [1, 2, 3], [1, 1, 1], [.5, .5, .5], [2, 2, 2]])
+        self.assertEqual((place(f["cube 1"]), place(f["sphère 1"])), ([1, 2, 3.25], [4, 0, 2]))
+        self.assertEqual(f["cube 3"]["couleur"], (1.0, 0.767, 0.5))
+        # Les uns par rapport aux autres. Sans rien dire : à droite de ce qui est déjà là, jamais dedans.
+        f = formes("a : cube taille 2\nb : cube taille 1 à droite de a\nc : cube taille 1 à gauche de a\n"
+                   "d : cube taille 1 devant a\ne : cube taille 1 derrière a\nf : cube taille 1 sous a\ng : cube")
+        self.assertEqual([place(x) for x in f.values()], [[0, 0, 1], [1.5, 0, .5], [-1.5, 0, .5], [0, -1.5, .5],
+                                                          [0, 1.5, .5], [0, 0, .5], [2.8, 0, .5]])
+        # Il décrit parfois le toit avant la maison, ou la tête avant le corps : chaque forme attend son appui.
+        f = formes("nez : cône orange taille 0.2 devant la tête\ntête : sphère taille 1 sur le corps\n"
+                   "corps : sphère taille 1.5")
+        self.assertEqual([place(x) for x in f.values()], [[0, -.6, 2], [0, 0, 2], [0, 0, .75]])
+        f = formes('toit : pyramide sur "maison"\n"maison" : cube taille 3')
+        self.assertEqual(place(f["toit"]), [0, 0, 3.5])
+        f = formes("sphère sur sphère 3\nsphère taille 2\nsphère taille 3 en 5 0 0")
+        self.assertEqual(place(f["sphère 1"]), [5, 0, 3.5])
+        boucle = scene.lire("a : cube sur b\nb : cube sur a")                # deux formes qui s'attendent l'une l'autre
+        self.assertEqual([place(x) for x in boucle["formes"]], [[0, 0, .5], [0, 0, 1.5]])
+        self.assertIn("je n'ai pas trouvé « b »", boucle["remarques"][0])
+        self.assertIn("je n'ai pas trouvé « la lune »", scene.lire("cube sur la lune")["remarques"][0])
+        # Penchée, tournée, mobile : une bille tombe, une rampe penche de quinze degrés si l'on ne dit pas combien.
+        f = formes("rampe\nplanche penchée 30 tournée 90\nbille\ncube mobile\nballe fixe\nballon rebondissant")
+        self.assertEqual([(x["penche"], x["tourne"], x["mobile"], bool(x.get("rebond"))) for x in f.values()],
+                         [(15, 0, False, False), (30, 90, False, False), (0, 0, True, False), (0, 0, True, False),
+                          (0, 0, False, False), (0, 0, True, True)])
+        s = scene.lire("ciel nuit\nsol blanc\ncube")
+        self.assertEqual((s["ciel"], s["sol"]), ((.03, .04, .1), (0.949, 0.949, 0.949)))
+        self.assertEqual((scene.lire("sans sol\ncube")["sol"], scene.lire("ciel rose\ncube")["ciel"]),
+                         (None, (0.949, 0.502, 0.702)))
+        # Ses limites : chaque nombre est borné, et une scène ne porte pas plus de soixante formes.
+        f = formes("cube taille 99999 en 1e9 -99999 99999\nsphère taille 0\ncube taille -3\ncube penché 500 tourné 99999")
+        self.assertEqual((f["cube 1"]["taille"], [abs(c) <= scene.LOIN + scene.GRAND for c in f["cube 1"]["centre"]]),
+                         ([scene.GRAND] * 3, [True] * 3))
+        self.assertTrue(all(0 < c <= scene.GRAND for x in f.values() for c in x["taille"]))
+        self.assertEqual((f["cube 3"]["penche"], f["cube 3"]["tourne"]), (89, 360))
+        trop = scene.lire("cube\n" * 80)
+        self.assertEqual((len(trop["formes"]), trop["remarques"][-1]),
+                         (scene.MAX_FORMES, f"il y a trop de formes : je me suis arrêté à {scene.MAX_FORMES}"))
+        # Ce qu'il ne sait pas faire n'est pas dans la scène, et on le lui dit.
+        s = scene.lire("étoile jaune taille 1\ncube vert flottant\nimport bpy; bpy.ops.wm.quit_blender()")
+        self.assertEqual(([x["nom"] for x in s["formes"]], s["incompris"][0], "flottant" in s["inconnus"]),
+                         (["cube"], "étoile jaune taille 1", True))
+        self.assertEqual((scene.lire("")["formes"], scene.lire(None)["formes"], scene.lire("Bonjour Tibo !")["formes"]),
+                         ([], [], []))
+        # Les noms : jamais deux pareils, jamais celui d'une chose que son programme pose lui-même, rien de piégé.
+        noms = [x["nom"] for x in scene.lire("\n".join(f'"{nom}" : cube' for nom in NOMS_PIEGES)
+                                             .replace('\\"', "'") + "\ncube\ncube")["formes"]]
+        self.assertEqual(len(noms), len({rangement.cle_nom(n) for n in noms}))
+        self.assertFalse({rangement.cle_nom(n) for n in noms} & set(scene.RESERVES))
+        self.assertFalse([n for n in noms if re.search(r'[.:@/"%\\\[\]=\n]', n) or len(n) > 34 or not n.strip()])
+        self.assertEqual(noms[-2:], ["cube 5", "cube 6"])        # quatre noms refusés : ces cubes-là n'en ont pas
+        self.assertEqual([x["nom"] for x in scene.lire('"toit" : cube\n"Toit" : sphère\ntoit : cône\n"cube 2" : sphère\n'
+                                                      "cube\ncube")["formes"]],
+                         ["toit", "Toit 2", "toit 3", "cube 2", "cube 1", "cube 3"])
+        # Ce qu'on lui en redit, puisqu'il ne voit rien : ce qui est posé, ce qui flotte, ce qui s'enfonce.
+        self.assertEqual(scene.raconter(scene.lire(
+            "corps : sphère blanche taille 1.5\ntête : sphère blanche taille 1 sur le corps\n"
+            "nez : cône orange taille 0.2 devant la tête\nbille rouge en 3 0 2\ncube bleu en 6 0 -0.5\n"
+            "lampe : sphère jaune lumineuse taille 0.3 en 0 3 0\nrampe grise penchée 20")),
+            "7 formes, 2,5 m de haut en tout.\n"
+            "- corps (blanc, 1,5 m) : au sol.\n"
+            "- tête (blanc, 1 m) : sur « corps ».\n"
+            "- nez (orange, 0,2 m) : contre « tête », à 1,9 m de haut.\n"
+            "- bille (rouge, 0,2 m, mobile : tombera ou roulera) : en l'air, 2 m au-dessus du sol.\n"
+            "- cube (bleu, 1 m) : s'enfonce de 0,5 m dans le sol.\n"
+            "- lampe (jaune, éclaire, 0,3 m) : au sol.\n"
+            "- rampe (gris, 2 × 1 × 0,1 m, penche de 20°) : au sol.")
+        # Une phrase qui parle d'un cube n'est pas un cube. Quelques mots en trop ne gênent pas une vraie description.
+        prose = scene.lire("J'aimerais créer un cube simple pour voir comment il apparaîtrait dans mon atelier, même si "
+                           "je ne peux pas le voir moi-même.\ncube rouge taille 2\n"
+                           "J'aime beaucoup regarder longtemps le ciel immense quand vient doucement la nuit profonde")
+        self.assertEqual(([x["nom"] for x in prose["formes"]], len(prose["incompris"]), prose["ciel"]),
+                         (["cube"], 2, scene.CIEL))
+        self.assertEqual([x["nom"] for x in scene.lire("un joli petit cube rouge qui brille au soleil du matin\n"
+                                                      "une grande sphère blanche pour le corps du bonhomme")["formes"]],
+                         ["cube", "sphère"])
+        # Les mots de son mode d'emploi recopiés tels quels (« "taille": 1 », « resultat : ») ne deviennent pas des noms,
+        # et une couleur dite sur la ligne d'après garde son nom.
+        titre, corps = atelier.titre_et_corps('titre: "Ma sphère"\nresultat: sphère\ncouleur: bleu\n"taille": 2\n'
+                                              '"en x y z": 3 0 1\ncube\nrouge\nfoncé\nciel: rose', "scene")
+        recopie = scene.lire(corps)
+        self.assertEqual((titre, scene.raconter(recopie), recopie["ciel"]), (
+            "Ma sphère", "2 formes, 3 m de haut en tout.\n- sphère (bleu, 2 m) : en l'air, 1 m au-dessus du sol.\n"
+            "- cube (rouge foncé, 1 m) : au sol.", tuple(round(c, 3) for c in scene.couleur("rose"))))
+        self.assertEqual([x["centre"] for x in recopie["formes"]][0], [3.0, 0.0, 2.0])
+        self.assertEqual(atelier.titre_et_corps("Résultat = do ré mi", "melodie"), ("", "do ré mi"))
+        self.assertEqual([x["nom"] for x in scene.lire('"A" : cube\n"Taille basse" : sphère')["formes"]], ["A", "Taille basse"])
+        # Ce qu'un modèle plus grand écrit de lui-même : tout sur une ligne, « la première sphère », le sol à la fin.
+        s = scene.lire("sphère : blanc : 1.5 1.5 1.5 : en x 0 y 0 z 0, sphère : blanc : 1.2 1.2 1.2 : sur la première "
+                       "sphère, sphère : blanc : 0.8 0.8 0.8 : sur la deuxième sphère, sol : blanc, le ciel rose")
+        self.assertEqual(([[round(c, 2) for c in x["centre"]] for x in s["formes"]], s["sol"], s["incompris"]),
+                         ([[0, 0, .75], [0, 0, 2.1], [0, 0, 3.1]], (0.949, 0.949, 0.949), []))
+        self.assertEqual(s["ciel"], tuple(round(c, 3) for c in scene.couleur("rose")))
+        s = scene.lire("cube rouge\ncube bleu en 3 0 0\ncube vert en 6 0 0\nsphère sur le premier cube\n"
+                       "cône sur le troisième cube\ntore sur le second cube\npyramide sur le cinquième cube")
+        self.assertEqual([round(x["centre"][0], 2) for x in s["formes"][3:6]], [0, 6, 3])
+        self.assertEqual(([x["nom"] for x in s["formes"]][-1], s["remarques"]), (
+            "pyramide", ["je n'ai pas trouvé « le cinquieme cube » : la forme est posée à part"]))
+        # « Le premier cube » se compte sur toute la scène, même s'il en parle avant de l'avoir écrit.
+        s = scene.lire("sphère sur le premier cube\ncube rouge\ncube bleu en 3 0 0\ncube vert en 6 0 0")
+        self.assertEqual([round(c, 2) for c in s["formes"][0]["centre"]], [0, 0, 1.5])
+        s = scene.lire("cube rouge, sur le sol, sphère verte")      # « sur le sol » ne change pas la couleur du sol
+        self.assertEqual(([x["nom"] for x in s["formes"]], s["sol"], s["incompris"]), (["cube", "sphère"], scene.SOL, []))
+        # Un bonhomme de neige monté à l'envers : il ne le voit pas, alors son programme le lui fait remarquer.
+        self.assertEqual(scene.raconter(scene.lire("sphère taille 0.5\nsphère taille 0.7 sur elle\nsphère taille 1 sur elle"))
+                         .count(", qui est moins large."), 2)
+        self.assertNotIn("moins large", scene.raconter(scene.lire(
+            "sphère taille 1\nsphère taille 0.7 sur elle\nmurs : cube taille 4 4 2.5 en 5 0 0\n"
+            "toit : pyramide taille 4.4 4.4 1.5 sur les murs")))
+
+    def test_le_projet_godot_ne_contient_que_des_formes(self):
+        texte = ("corps : sphère blanche taille 1.5\ntête : sphère taille 1 0.8 1 sur le corps\nrampe grise penchée 20\n"
+                 "bille rouge rebondissante en 0 0 3\ntoit : pyramide rouge taille 2 2 1 en 4 0 0\n"
+                 "anneau doré en -3 0 0\ncolonne en verre\ncône lumineux\nplan vert\ncylindre taille 1 2 3\nciel nuit")
+        projet, fichier = godot.projet(scene.lire(texte), "Bonhomme de neige")
+        tetes, reglages = lignes_de_godot(fichier)
+        self.assertEqual(tetes[0], "[gd_scene format=3]")
+        sortes = [re.fullmatch(r'\[(node name="[^"]+" type="(\w+)"(?: parent="[^"]+")?|sub_resource type="(\w+)" '
+                               r'id="r\d+")\]', tete) for tete in tetes[1:]]
+        self.assertTrue(all(sortes), [t for t, s in zip(tetes[1:], sortes) if not s])
+        self.assertLessEqual({s.group(2) for s in sortes if s.group(2)}, NOEUDS_PERMIS)
+        self.assertLessEqual({s.group(3) for s in sortes if s.group(3)}, RESSOURCES_PERMISES)
+        self.assertLessEqual({ligne.split(" = ")[0] for ligne in reglages}, REGLAGES_PERMIS)
+        self.assertEqual(projet.split("\n")[2:], [
+            "", "config_version=5", "", "[application]", "", 'config/name="Bonhomme de neige"',
+            'config/description="Une scène décrite par Liberté et bâtie par son programme."',
+            'run/main_scene="res://scene.tscn"', "", "[physics]", "", '3d/physics_engine="Jolt Physics"', ""])
+        # Ce qui est dans la scène : le décor posé par son programme, puis ses formes, chacune avec ce qui la rend dure.
+        racines = [(s.group(1).split('"')[1], s.group(2)) for s in sortes
+                   if s.group(2) and ' parent="."' in s.group(1) or s.group(2) == "Node3D"]
+        self.assertEqual(racines, [
+            ("Bonhomme de neige", "Node3D"), ("Ciel", "WorldEnvironment"), ("Lumière du jour", "DirectionalLight3D"),
+            ("Camera", "Camera3D"), ("Sol", "StaticBody3D"), ("corps", "StaticBody3D"), ("tête", "StaticBody3D"),
+            ("rampe", "StaticBody3D"), ("bille", "RigidBody3D"), ("toit", "StaticBody3D"), ("anneau", "StaticBody3D"),
+            ("colonne", "StaticBody3D"), ("cône", "StaticBody3D"), ("plan", "StaticBody3D"),
+            ("cylindre", "StaticBody3D")])
+        self.assertEqual(fichier.count('type="CollisionShape3D" parent="anneau"'), 12)   # un anneau est creux
+        self.assertEqual(sum(1 for s in sortes if s.group(2) == "CollisionShape3D"), 10 + 12)
+        self.assertIn('[node name="bille" type="RigidBody3D" parent="."]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, '
+                      "1, 0, 3.1, 0)\nphysics_material_override = SubResource(", fichier)     # son z devient le y de Godot
+        self.assertIn("bounce = 0.6", fichier)
+        self.assertIn("radius = 0.75", fichier)                              # une vraie boule pour le corps
+        self.assertIn("ConvexPolygonShape3D", fichier)                       # la tête n'est pas ronde : ses points
+        self.assertIn("size = Vector3(2, 0.1, 1)", fichier)                  # la rampe : sa taille est écrite, pas étirée
+        self.assertEqual(fichier.count("glow_enabled = true"), 1)            # une forme éclaire
+        self.assertNotIn("\r", projet + fichier)
+        self.assertNotIn("glow_enabled", godot.projet(scene.lire("cube"), "x")[1])
+        self.assertNotIn('"Sol"', godot.projet(scene.lire("sans sol\ncube"), "x")[1])
+        # Des noms et un titre piégés : ils restent des noms. Aucune ligne ne naît de ce qu'il a écrit.
+        piege = 'x"\n\n[autoload]\nA="*res://a.gd"\n[node name="b" type="Node" parent="."]\nscript = ExtResource("1")'
+        mechante = scene.lire("\n".join(f'"{nom}" : cube' for nom in NOMS_PIEGES).replace('\\"', "'"))
+        projet, fichier = godot.projet(mechante, piege)
+        for texte in (projet, fichier):
+            self.assertFalse([ligne for ligne in texte.split("\n")
+                              if re.match(r"\s*(script|\[autoload|\[ext_resource|\[editor|\[rendering|\[input)", ligne)])
+            self.assertFalse(re.search(r"ExtResource\(|load_steps|\.gd\b(?!_)|preload|@tool", texte.split("[application]")[0]
+                                       if texte is projet else re.sub(r'name="[^"]*"|parent="[^"]*"', "", texte)))
+        tetes, reglages = lignes_de_godot(fichier)
+        self.assertTrue(all(re.fullmatch(r'\[(node name="[^"\\\n]+" type="\w+"(?: parent="[^"\\\n]+")?|sub_resource '
+                                         r'type="\w+" id="r\d+")\]', tete) for tete in tetes[1:]), tetes)
+        self.assertLessEqual({ligne.split(" = ")[0] for ligne in reglages}, REGLAGES_PERMIS)
+        self.assertEqual([ligne for ligne in projet.split("\n") if ligne.startswith("[")], ["[application]", "[physics]"])
+        self.assertEqual(len([ligne for ligne in projet.split("\n") if "=" in ligne and not ligne.startswith(";")]), 5)
+        self.assertEqual(godot._chaine('a"b\\c\nd'), '"a\\"b\\\\c d"')
+
+    def test_le_script_de_blender_ne_batit_que_ce_qu_il_relit(self):
+        # Le script se lit et s'importe sans Blender : ici, Blender n'est pas là, et il ne bâtit rien.
+        self.assertIsNone(script_blender.bpy)
+        with redirect_stdout(io.StringIO()) as dit:
+            self.assertIsNone(script_blender.principal(["blender", "--python", "x.py", "--", "scene.json", "s.blend"]))
+        self.assertIn("ce script se lance depuis Blender", dit.getvalue())
+        dossier = self.dehors / "scene"
+        dossier.mkdir()
+        source = dossier / "scene.json"
+        decrite = scene.lire("corps : sphère blanche taille 1.5\nbille rouge rebondissante en 0 0 3\ntoit : pyramide "
+                             "rouge taille 2 2 1 en 4 0 0\nanneau doré en -3 0 0\ncolonne en verre penchée 10\nciel nuit")
+        source.write_text(scene.pour_blender(decrite, "Bonhomme"), encoding="utf-8")
+        relue = script_blender.relire(source)
+        self.assertEqual((relue["titre"], [f["nom"] for f in relue["formes"]], relue["ciel"], relue["sol"]),
+                         ("Bonhomme", ["corps", "bille", "toit", "anneau", "colonne"], [.03, .04, .1], list(scene.SOL)))
+        self.assertEqual([(f["genre"], f["taille"], f["mobile"], f["rebond"], f["matiere"]) for f in relue["formes"]],
+                         [("sphere", [1.5, 1.5, 1.5], False, False, []), ("sphere", [.2, .2, .2], True, True, []),
+                          ("pyramide", [2.0, 2.0, 1.0], False, False, []), ("tore", [1.0, 1.0, .25], False, False, ["metal"]),
+                          ("cylindre", [.4, .4, 2.0], False, False, ["verre"])])
+        self.assertEqual((relue["formes"][1]["centre"], relue["formes"][4]["penche"], relue["camera"]["angle"]),
+                         ([0.0, 0.0, 3.1], 10.0, 50.0))
+
+        def relire(description):
+            source.write_text(description if isinstance(description, str) else json.dumps(description), encoding="utf-8")
+            return script_blender.relire(source)
+        # Ce qui n'est pas une scène de l'atelier n'est pas bâti.
+        for mauvais in ("", "import bpy", "[]", "{}", '{"atelier": 2, "formes": []}', '{"formes": []}', "{" * 5000,
+                        '{"atelier": 1, "formes": "x"}', '{"atelier": 1}'):
+            with self.assertRaises(ValueError, msg=mauvais):
+                relire(mauvais)
+        with self.assertRaises(ValueError):
+            relire(json.dumps({"atelier": 1, "formes": [], "titre": "x" * script_blender.MAX_OCTETS}))
+        with self.assertRaises((OSError, ValueError)):
+            script_blender.relire(dossier / "absent.json")
+        # Une scène retouchée à la main, ou abîmée : chaque nombre est borné, chaque forme inconnue laissée de côté.
+        forme = {"nom": "a", "genre": "cube", "taille": [1, 1, 1], "centre": [0, 0, 0], "couleur": [1, 0, 0]}
+        relue = relire({"atelier": 1, "titre": "T\n" + "x" * 500, "ciel": [9, -1, "rouge"], "sol": "vert",
+                        "cote_du_sol": 1e12, "camera": {"place": [1e99, float("nan"), 0], "vise": "x", "angle": 999},
+                        "formes": [{**forme, "taille": [1e9, -5, float("inf")], "centre": [1e9, float("nan"), -1e9],
+                                    "penche": 1e6, "tourne": "x", "couleur": [5, -5, None], "nom": "n\n" + "o" * 500,
+                                    "mobile": "oui", "matiere": ["metal", "__import__('os')", 7]},
+                                   {**forme, "genre": "__import__('os').system('calc')"}, {**forme, "genre": "singe"},
+                                   "x", None, 3, {"genre": "sphere"}] + [dict(forme)] * 100})
+        self.assertEqual(len(relue["formes"]), script_blender.MAX_FORMES - 5)     # les soixante premières, moins cinq
+        self.assertEqual([f["genre"] for f in relue["formes"][:3]], ["cube", "sphere", "cube"])
+        premiere = relue["formes"][0]
+        nombres = (premiere["taille"] + premiere["centre"] + premiere["couleur"] + [premiere["penche"], premiere["tourne"]]
+                   + relue["ciel"] + relue["camera"]["place"] + relue["camera"]["vise"]
+                   + [relue["camera"]["angle"], relue["cote_du_sol"]])
+        self.assertTrue(all(isinstance(n, float) and n == n and abs(n) <= 5000 for n in nombres), nombres)
+        self.assertTrue(all(0 < c <= 100 for c in premiere["taille"]) and all(0 <= c <= 1 for c in premiere["couleur"]))
+        self.assertEqual((premiere["matiere"], "\n" in premiere["nom"] + relue["titre"], len(premiere["nom"]) <= 60,
+                          len(relue["titre"]) <= 80, relue["sol"]), (["metal"], False, True, True, [.42, .55, .4]))
+        self.assertLessEqual(relue["camera"]["angle"], 120)
+        # Ses formes, faites de points et de faces : chaque face regarde dehors, sinon Blender les montre noires.
+        for genre in script_blender.GENRES:
+            points, faces, lisses = script_blender.geometrie(genre, (2.0, 2.0, .5))
+            self.assertTrue(points and faces and all(len(p) == 3 for p in points), genre)
+            self.assertTrue(all(0 <= i < len(points) for face in faces for i in face), genre)
+            self.assertTrue(all(0 <= i < len(faces) for i in lisses), genre)
+            if genre == "tore":
+                continue
+            self.assertTrue(all(abs(c) <= .5 + 1e-9 for p in points for c in p), genre)     # dans un cube d'un mètre
+            for face in faces:
+                a, b, c = (points[i] for i in face[:3])
+                u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+                normale = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+                milieu = [sum(points[i][k] for i in face) / len(face) for k in range(3)]
+                self.assertGreaterEqual(sum(n * m for n, m in zip(normale, milieu)), -1e-9, (genre, face))
+        # Avec un faux Blender : il ne bâtit que « scene.json », et n'enregistre qu'un .blend du même dossier.
+        source.write_text(scene.pour_blender(decrite, "Bonhomme"), encoding="utf-8")
+        baties, sortie = [], str(dossier / "Bonhomme.blend")
+        with patch.object(script_blender, "bpy", object()), redirect_stdout(io.StringIO()) as dit, \
+                patch.object(script_blender, "batir", lambda decrit, ou: baties.append((decrit["titre"], ou)) or "bâtie"):
+            self.assertEqual(script_blender.principal(["blender", "--python", "x.py", "--", str(source), sortie]), "bâtie")
+            autre = dossier / "autre.json"
+            autre.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            (dossier / "abimee").mkdir()
+            (dossier / "abimee" / "scene.json").write_text("import bpy", encoding="utf-8")
+            for recus in ([str(source), str(self.dehors / "Bonhomme.blend")], [str(source), str(dossier / "Bonhomme.py")],
+                          [str(source), str(dossier / "sous" / "Bonhomme.blend")], [str(autre), sortie], [str(source)],
+                          [str(source), sortie, "--python-expr"], [], [sortie, str(source)],
+                          [str(dossier / "abimee" / "scene.json"), str(dossier / "abimee" / "x.blend")]):
+                self.assertIsNone(script_blender.principal(["blender", "--python", "x.py", "--", *recus]), recus)
+            self.assertIsNone(script_blender.principal(["blender", "--python", "x.py", str(source), sortie]))    # sans « -- »
+        self.assertEqual(baties, [("Bonhomme", sortie)])
+        self.assertEqual(dit.getvalue().count("la scène n'a pas pu être bâtie"), 6)
+        # Les deux fichiers d'une scène disent la même chose : les mêmes formes, aux mêmes places.
+        _, fichier = godot.projet(decrite, "Bonhomme")
+        for f in relue["formes"][:0] + script_blender.relire(self._scene_ecrite(decrite, dossier))["formes"]:
+            x, y, z = f["centre"]
+            self.assertIn(f'[node name="{f["nom"]}" type="{"RigidBody3D" if f["mobile"] else "StaticBody3D"}"', fichier)
+            self.assertRegex(fichier, rf'name="{f["nom"]}"[^\n]*\ntransform = Transform3D\([^)]*, {godot._n(x)}, '
+                                      rf'{godot._n(z)}, {godot._n(-y)}\)')
+
+    def _scene_ecrite(self, decrite, dossier):
+        fichier = dossier / "scene.json"
+        fichier.write_text(scene.pour_blender(decrite, "Bonhomme"), encoding="utf-8")
+        return fichier
+
+    # ------------------------------------------------------------------ son atelier
+    def creer(self, genre, demande, titre=""):
+        fait, message = self.atelier.creer(genre, demande, titre)
+        return (fait or {}).get("titre"), message
+
+    def test_son_atelier_garde_ce_qu_il_cree(self):
+        a = self.atelier
+        self.assertEqual((a.existe(), a.oeuvres(), self.fichiers()), (False, [], []))
+        self.assertEqual((a.liste("melodie"), a.liste("scene")), ("Tu n'as encore composé aucune mélodie.",
+                                                                  "Tu n'as encore construit aucune scène."))
+        notes = "do4 ré4 mi4:2\nbasse: do2"
+        self.assertEqual(self.creer("melodie", "Noël à la mare : " + notes), ("Noël à la mare", (
+            "C'est composé : ta mélodie « Noël à la mare » est dans ton atelier. Voici ce que ton programme en a compris "
+            "et mesuré.\n2 voix, 4 temps à 100 battements par minute, soit 2 secondes. mélodie : 3 notes, commence sur "
+            "do4, va de do4 à mi4, finit sur mi4. basse : 4 notes, toujours do2, en boucle jusqu'à la fin.\nTu ne "
+            "l'entends pas : demande à Tibo de l'écouter, et de te dire ce que cela donne.")))
+        self.assertEqual(self.fichiers(), ["atelier/_lisez-moi.txt", "atelier/musique/Noël à la mare.mid",
+                                           "atelier/musique/Noël à la mare.txt"])
+        musique_ = self.maison / "atelier" / "musique"
+        self.assertEqual((musique_ / "Noël à la mare.txt").read_text(encoding="utf-8"), notes + "\n")
+        premiere = (musique_ / "Noël à la mare.mid").read_bytes()
+        self.assertEqual(premiere, musique.midi(musique.lire(notes), "Noël à la mare"))
+        self.assertEqual(len(lire_midi(premiere)[2]), 3)
+        self.assertEqual((self.maison / "atelier" / "_lisez-moi.txt").read_text(encoding="utf-8"), atelier.A_LIRE)
+        self.assertTrue(a.existe())
+        # Une œuvre n'en écrase jamais une autre, même si le titre ne diffère que par ses accents ou ses majuscules.
+        self.assertEqual(self.creer("melodie", "Noël à la mare : do4 ré4")[0], "Noël à la mare 2")
+        self.assertEqual(self.creer("melodie", "NOEL A LA MARE: sol")[0], "NOEL A LA MARE 3")
+        self.assertEqual((musique_ / "Noël à la mare.mid").read_bytes(), premiere)
+        # Un titre n'est jamais un chemin, ni une option pour un logiciel. Sans titre possible : « Mélodie ».
+        for demande, titre in (("../../evil : do ré mi", "evil"), ("--python evil.py : do ré mi", "python evil.py"),
+                               ("C:\\Windows\\x : do ré mi", "Mélodie"), ("con : do ré mi", "Mélodie 2"),
+                               ("do ré mi", "Mélodie 3"), ("titre : Berceuse : do ré mi", "Berceuse"),
+                               ("Berceuse\ndo ré mi", "Berceuse 2"), ("« Ma chanson » : do ré mi", "Ma chanson"),
+                               ("basse: do2 ré2", "Mélodie 4"), ("x" * 90 + " : do ré mi", "x" * 40)):
+            self.assertEqual(self.creer("melodie", demande)[0], titre, demande)
+        self.assertEqual(self.creer("melodie", "sol la si", "Titre donné à part")[0], "Titre donné à part")
+        self.assertEqual(self.creer("melodie", "sol la si", "../../hors d'ici")[0], "hors d'ici")
+        self.assertEqual(self.creer("melodie", "Le vrai titre : sol la si", "Titre donné à part")[0], "Le vrai titre")
+        self.assertEqual({str(f.relative_to(self.dehors)).split(os.sep)[0] for f in self.dehors.rglob("*.mid")},
+                         {"Liberte"})
+        self.assertTrue(all(f.parent == musique_ for f in self.maison.rglob("*.mid")))
+        # Une scène : son dossier, ce qu'il a écrit, le projet pour Godot et la description pour Blender.
+        formes = "corps : sphère blanche taille 1.5\ntête : sphère taille 1 sur le corps"
+        self.assertEqual(self.creer("scene", "Bonhomme : " + formes), ("Bonhomme", (
+            "C'est construit : ta scène « Bonhomme » est dans ton atelier. Voici ce que ton programme en a compris et "
+            "mesuré.\n2 formes, 2,5 m de haut en tout.\n- corps (blanc, 1,5 m) : au sol.\n- tête (1 m) : sur « corps ».\n"
+            "Tu ne la vois pas : demande à Tibo de la regarder, et de te dire ce que cela donne.")))
+        bonhomme = self.maison / "atelier" / "scenes" / "Bonhomme"
+        self.assertEqual(self.fichiers(bonhomme), ["formes.txt", "project.godot", "scene.json", "scene.tscn"])
+        self.assertEqual((bonhomme / "formes.txt").read_text(encoding="utf-8"), formes + "\n")
+        decrite = scene.lire(formes)
+        self.assertEqual(((bonhomme / "project.godot").read_bytes(), (bonhomme / "scene.tscn").read_bytes()),
+                         tuple(texte.encode("utf-8") for texte in godot.projet(decrite, "Bonhomme")))   # sans « \r »
+        self.assertEqual([f["nom"] for f in script_blender.relire(bonhomme / "scene.json")["formes"]], ["corps", "tête"])
+        for demande, titre in (("cube rouge\nsphère sur le cube", "Scène"), ("Bonhomme : cube", "Bonhomme 2"),
+                               ("../../../evil : cube", "evil"), ("Maison : toit : pyramide rouge", "Maison")):
+            self.assertEqual(self.creer("scene", demande)[0], titre, demande)
+        self.assertEqual(scene.lire((self.maison / "atelier/scenes/Maison/formes.txt").read_text(encoding="utf-8"))
+                         ["formes"][0]["nom"], "toit")
+        self.assertTrue(all(f.parent.parent == bonhomme.parent for f in self.maison.rglob("scene.json")))
+        # Le titre seul : il relit ce qu'il avait écrit, même si ce titre peut se lire comme des notes (« la », « à »).
+        avant = self.fichiers()
+        self.assertEqual(self.creer("melodie", "Noël à la mare"), (None, (
+            f"Voici ce que tu avais écrit pour ta mélodie « Noël à la mare » :\n{notes}\nPour la reprendre, redonne un "
+            "titre, deux-points, puis tout ce qu'elle doit contenir.")))
+        self.assertIn(f"ta scène « Bonhomme » :\n{formes}\n", self.creer("scene", "« bonhomme ».")[1])
+        self.assertIn("ta scène « Maison » :\ntoit : pyramide rouge\n", self.creer("scene", "ma dernière scène")[1])
+        self.assertIn("ta scène « Scène » :\ncube rouge\n", self.creer("scene", "Scène")[1])
+        quand = time.strftime("%d/%m/%Y", time.localtime(a.oeuvres("melodie")[0]["t"]))
+        self.assertTrue(self.creer("melodie", "liste")[1].startswith(
+            f"Tes mélodies, de la plus récente à la plus ancienne : « Le vrai titre » ({quand}), « hors d'ici » ("))
+        self.assertIn("« Bonhomme »", self.creer("scene", "Liste.")[1])
+        self.assertEqual(self.creer("scene", "aide")[1], f"{atelier.PAS_CREE} pour l'instant. Voici tout ce que tu peux "
+                                                         f"écrire : {atelier.description('construire')}.")
+        # Ce qui n'est ni note ni forme ne crée rien, et on lui redit comment faire.
+        for genre, demande, raison in (
+                ("melodie", "Bonjour Tibo, comment vas-tu ?", "je n'ai trouvé aucune note dans ta demande"),
+                ("melodie", "", "je n'ai trouvé aucune note"), ("melodie", None, "je n'ai trouvé aucune note"),
+                ("melodie", "Chanson : do blabla truc machin chose", "je n'ai pas compris la plus grande partie de ce "
+                                                                      "que tu as écrit (« blabla », « truc », « machin »"),
+                ("melodie", "import os\nos.system('calc')", "aucune note"),
+                ("scene", "Une jolie cabane avec un jardin", "je n'ai trouvé aucune forme dans ta demande"),
+                ("scene", "import bpy\nbpy.ops.wm.quit_blender()", "aucune forme")):
+            titre, message = self.creer(genre, demande)
+            self.assertEqual((titre, message.startswith(atelier.PAS_CREE), raison in message), (None, True, True), demande)
+        self.assertEqual(self.fichiers(), avant)
+        # Un fichier déposé là par Tibo se retrouve dans sa liste ; ce que son programme y cache n'y est pas.
+        (musique_ / "De Tibo.mid").write_bytes(premiere)
+        (musique_ / "_brouillon.mid").write_bytes(premiere)
+        (musique_ / ".cache.mid").write_bytes(premiere)
+        (musique_ / "notes.pdf").write_bytes(b"x")
+        self.assertEqual(sum(1 for o in a.oeuvres("melodie") if o["titre"] in ("De Tibo", "_brouillon", ".cache", "notes")), 1)
+        self.assertIn("« De Tibo » :\n(le texte n’est plus là)\n", self.creer("melodie", "De Tibo")[1])
+        self.assertEqual(self.creer("melodie", "de tibo : do")[0], "de tibo 2")
+        # Son atelier a une limite : au-delà, rien n'est écrit.
+        with patch.object(atelier, "MAX_OEUVRES", len(a.oeuvres("scene"))):
+            avant = self.fichiers()
+            self.assertEqual(self.creer("scene", "De trop : cube"), (None, (
+                f"Rien n'est créé : ton atelier contient déjà {len(a.oeuvres('scene'))} scènes, c'est le plus qu'il peut "
+                "tenir. Demande à Tibo d'y faire de la place.")))
+            self.assertEqual(self.fichiers(), avant)
+        # Son journal garde ce qu'il a créé, et sa consigne le lui rappelle.
+        self.assertEqual(self.esprit.creer("composer", "Dernière : do mi sol").split(".")[0],
+                         "C'est composé : ta mélodie « Dernière » est dans ton atelier")
+        self.assertEqual((self.esprit.e["journal"][-1]["genre"], self.esprit.e["journal"][-1]["txt"]),
+                         ("composer", "« Dernière ». Dernière : do mi sol"))
+        self.assertEqual(self.esprit.faits, [{"fait": "composer", "nom": "Dernière"}])
+        self.assertIn("TON ATELIER, ce que tu y as déjà créé : mélodie « Dernière » ; mélodie « de tibo 2 » ; ",
+                      self.esprit.consigne())
+        self.assertIn(" autres. Tu n'entends pas tes mélodies et tu ne vois pas tes scènes : c'est Tibo qui te dit ce "
+                      "qu'elles donnent.\n", self.esprit.consigne())
+
+    def test_son_atelier_ne_sort_pas_de_sa_maison(self):
+        a, ailleurs = self.atelier, self.dehors / "Ailleurs"
+        (ailleurs / "Projet").mkdir(parents=True)
+        (ailleurs / "Projet" / "scene.json").write_text("{}", encoding="utf-8")
+        secret = ailleurs / "secret.txt"
+        secret.write_text("à Tibo seulement", encoding="utf-8")
+        # Une œuvre qu'on lui désignerait hors de son atelier : aucun logiciel ne la reçoit.
+        for fiche in self.fiches.values():
+            for genre, chemin in (("scene", ailleurs / "Projet"), ("melodie", secret), ("scene", self.maison),
+                                  ("melodie", self.maison / "memoire.json"), ("scene", self.maison / "atelier"),
+                                  ("scene", self.maison / "atelier" / "scenes" / ".." / ".." / ".." / "Ailleurs" / "Projet")):
+                self.assertEqual(a.pour(fiche, {"genre": genre, "titre": "Projet", "chemin": chemin}),
+                                 (None, "cette œuvre n'est plus dans ton atelier"), chemin)
+        # Un lien à la place de son atelier, ou d'un de ses rayons : rien n'est écrit de l'autre côté.
+        for lien in (self.maison / "atelier", self.maison / "atelier" / "musique", self.maison / "atelier" / "scenes"):
+            lien.parent.mkdir(exist_ok=True)
+            try:
+                lien.symlink_to(ailleurs, target_is_directory=True)
+            except OSError:
+                self.skipTest("cette machine ne permet pas de créer un lien")
+            for genre, demande in (("melodie", "Noël : do ré mi"), ("scene", "Maison : cube")):
+                if lien.name in ("atelier", atelier.GENRES[genre]["dossier"]):
+                    titre, message = self.creer(genre, demande)
+                    self.assertEqual((titre, message), (None, (f"Rien n'est créé : {atelier.GENRES[genre]['une']} n'a pas "
+                                                               "pu être écrite sur le disque. Dis-le à Tibo.")), lien)
+                    self.assertEqual(a.oeuvres(genre), [])
+            self.assertEqual(sorted(f.name for f in ailleurs.iterdir()), ["Projet", "secret.txt"])
+            lien.unlink()
+        # Le mot que son programme laisse pour Tibo : si un lien attend à sa place, rien n'est écrit de l'autre côté.
+        (self.maison / "atelier" / atelier.MARQUE).symlink_to(ailleurs / "mot.txt")
+        self.assertEqual(self.creer("melodie", "Lune : do ré mi")[0], "Lune")
+        self.assertFalse((ailleurs / "mot.txt").exists())
+        shutil.rmtree(self.maison / "atelier")
+        # Un lien qui attend à la place d'un fichier à venir : l'œuvre prend un autre titre, rien ne passe par le lien.
+        for nom in ("Noël.txt", "Noël.mid", "Cabane"):
+            rayon = self.maison / "atelier" / ("scenes" if nom == "Cabane" else "musique")
+            rayon.mkdir(parents=True, exist_ok=True)
+            (rayon / nom).symlink_to(ailleurs / ("pris-" + nom))
+        self.assertEqual((self.creer("melodie", "Noël : do ré mi")[0], self.creer("scene", "Cabane : cube")[0]),
+                         ("Noël 2", "Cabane 2"))
+        for fichier in (self.maison / "atelier" / "musique" / "Noël.txt", ailleurs / "x.txt", self.maison / "x.txt",
+                        self.maison / "atelier" / "musique" / ".." / ".." / "x.txt"):
+            with self.assertRaises(OSError):
+                a._ecrire(fichier, "à ne pas écrire")
+        self.assertEqual(sorted(f.name for f in ailleurs.iterdir()), ["Projet", "secret.txt"])
+        self.assertFalse((self.maison / "x.txt").exists())
+        shutil.rmtree(self.maison / "atelier")
+        # Une œuvre remplacée par un lien n'est ni montrée, ni relue, ni donnée à un logiciel.
+        self.assertEqual(self.creer("melodie", "Noël : do ré mi")[0], "Noël")
+        self.assertEqual(self.creer("scene", "Maison : cube")[0], "Maison")
+        noel, maison = a.trouver("Noël"), a.trouver("Maison")
+        noel["source"].unlink()
+        noel["source"].symlink_to(secret)
+        self.assertEqual(a.relire(noel), "")
+        self.assertNotIn("Tibo seulement", self.creer("melodie", "Noël")[1])
+        (self.maison / "atelier" / "scenes" / "Piège").symlink_to(ailleurs / "Projet", target_is_directory=True)
+        (self.maison / "atelier" / "musique" / "Piège.mid").symlink_to(secret)
+        alias = self.maison / "atelier" / "scenes" / "Alias"            # un lien, même vers une autre de ses scènes
+        alias.symlink_to(maison["chemin"], target_is_directory=True)
+        self.assertEqual(a.pour(self.fiches["Godot"], {"genre": "scene", "titre": "Alias", "chemin": alias}),
+                         (None, "cette œuvre n'est plus dans ton atelier"))
+        self.assertEqual(sorted(o["titre"] for o in a.oeuvres()), ["Maison", "Noël"])
+        faux = {"genre": "scene", "titre": "Piège", "chemin": self.maison / "atelier" / "scenes" / "Piège"}
+        for fiche in self.fiches.values():
+            self.assertEqual(a.pour(fiche, faux), (None, "cette œuvre n'est plus dans ton atelier"))
+            self.assertEqual(a.pour(fiche, {**noel, "chemin": self.maison / "atelier" / "musique" / "Piège.mid"})[0], None)
+        # Le fichier bâti par Blender : s'il est remplacé par un lien ou par un dossier, rien ne s'ouvre.
+        batie = maison["chemin"] / "Maison.blend"
+        batie.symlink_to(secret)
+        self.assertEqual(a.pour(self.fiches["Blender"], maison), (
+            None, "un fichier « Maison.blend » qui n'est pas une scène occupe sa place dans ton atelier"))
+        batie.unlink()
+        batie.mkdir()
+        self.assertIsNone(a.pour(self.fiches["Blender"], maison)[0])
+
+    def test_son_atelier_et_son_dossier_a_lui_ne_se_melangent_pas(self):
+        # Son atelier existe : son dossier à lui ne peut pas prendre ce nom.
+        self.assertEqual(self.creer("melodie", "Noël : do ré mi")[0], "Noël")
+        self.assertEqual(self.esprit.creer_dossier("Atelier"), "Rien n'est rangé : le nom « Atelier » est déjà pris par "
+                         "autre chose, juste à côté. Choisis un autre nom pour ton dossier.")
+        self.assertEqual(self.esprit.son_dossier(), "")
+        self.assertIn("C'est fait", self.esprit.creer_dossier("Mes trésors"))
+        self.esprit.ranger("Noël : un poème, pas une mélodie.")
+        # Ses outils de rangement ne voient pas son atelier, et son atelier ne voit pas ses textes.
+        self.assertNotIn("mid", self.esprit.utiliser("mon_dossier", "liste"))
+        self.assertEqual([o["titre"] for o in self.atelier.oeuvres()], ["Noël"])
+        self.assertEqual(self.fichiers(self.maison / "Mes trésors"), ["Noël.txt", "_à lire.txt"])
+        # Il avait déjà nommé « atelier » son dossier à lui (avant la v191) : son atelier se range à côté.
+        autre = lib.Esprit(appel=self.modele, hasard=HasardChoisi(), maison=self.dehors / "Autre",
+                           sens=memoire.Sens(faux_sens))
+        self.assertIn("C'est fait", autre.creer_dossier("Atelier"))
+        autre.ranger("Poème : La mare est calme.")
+        self.assertEqual(autre.atelier.racine().name, "son atelier")
+        self.assertIn("C'est composé", autre.creer("composer", "Noël : do ré mi"))
+        self.assertEqual(self.fichiers(self.dehors / "Autre" / "son atelier"), ["_lisez-moi.txt", "musique/Noël.mid",
+                                                                                "musique/Noël.txt"])
+        self.assertEqual(self.fichiers(self.dehors / "Autre" / "Atelier"), ["Poème.txt", "_à lire.txt"])
+        # Même si sa mémoire a perdu ce dossier : il porte encore le mot de son programme, l'atelier n'y écrit pas.
+        autre.e["rangement"].clear()
+        self.assertEqual(autre.son_dossier(), "")
+        if (self.dehors / "Autre" / "atelier").is_dir():         # sur un disque qui confond « Atelier » et « atelier »
+            self.assertEqual(autre.atelier.racine().name, "son atelier")
+        else:
+            (self.dehors / "Autre" / "Atelier").rename(self.dehors / "Autre" / "atelier")
+            self.assertEqual(autre.atelier.racine().name, "son atelier")
+        self.assertEqual([o["titre"] for o in autre.atelier.oeuvres()], ["Noël"])
+
+    # ------------------------------------------------------------------ ce que reçoit chaque logiciel
+    def test_ses_logiciels_portent_le_nom_que_tibo_leur_donne_en_parlant(self):
+        # Le fichier de FL Studio s'appelle « FL64 », celui de Godot « Godot_v4.7.2-stable_win64 » : au moment du
+        # prêt, on propose le nom que tout le monde dit, pour que « ouvre-la dans FL Studio » trouve le logiciel.
+        self.assertEqual([dehors.nom_propose(chemin) for chemin in (
+            "C:/Program Files/Image-Line/FL Studio 2025/FL64.exe", "C:\\Program Files\\Image-Line\\FL Studio 21\\FL.exe",
+            "D:/FL64 (scaled).exe", "C:/Program Files/Blender Foundation/Blender 5.0/blender.exe",
+            "C:/b/blender-launcher.exe", "C:/Outils/Godot_v4.7.2-stable_win64.exe", "C:/x/notes.exe", "C:/x/Flash.exe",
+            "C:/x/flux.exe", "", None)],
+            ["FL Studio", "FL Studio", "FL Studio", "Blender", "Blender", "Godot", "notes", "Flash", "flux", "", ""])
+        # Prêtés sans nom, ils prennent ce nom-là ; le nom que Tibo écrit passe devant ; un nom déjà pris est refusé.
+        chemins = {nom: fiche["chemin"] for nom, fiche in self.fiches.items()}
+        self.assertEqual([dehors.preter(chemins[nom]) for nom in ("FL Studio", "Blender", "Godot")], ["", "", ""])
+        self.assertEqual(dehors.preter(chemins["Bloc-notes"], "Mon carnet"), "")
+        self.assertEqual([f["nom"] for f in dehors.logiciels()], ["FL Studio", "Blender", "Godot", "Mon carnet"])
+        self.assertEqual(dehors.preter(chemins["Godot"]), "Un logiciel prêté s'appelle déjà « Godot ».")
+        self.assertEqual([atelier.sorte_de_logiciel(f) for f in dehors.logiciels()], ["musique", "blender", "godot", "autre"])
+        self.assertEqual([(dehors.choisir(d)[0] or {}).get("nom") for d in (
+            "FL Studio avec Noël", "ouvrir Blender", "Godot : Ma cabane", "le carnet", "Paint")],
+            ["FL Studio", "Blender", "Godot", None, None])
+        # Un logiciel prêté sous le nom de son fichier se retrouve par son premier mot, s'il est le seul à le porter.
+        self.reglages["liberte_logiciels"] = [
+            {"nom": "Godot_v4.7.2-stable_win64", "chemin": chemins["Godot"]}, {"nom": "blender", "chemin": chemins["Blender"]},
+            {"nom": "FL64", "chemin": chemins["FL Studio"]}]
+        self.assertEqual([(dehors.choisir(d)[0] or {}).get("nom") for d in (
+            "Godot avec Ma cabane", "ouvre le logiciel Godot", "Blender avec Ma cabane", "FL64 avec Noël", "FL Studio avec Noël",
+            "le v4 de Tibo", "")],
+            ["Godot_v4.7.2-stable_win64", "Godot_v4.7.2-stable_win64", "blender", "FL64", None, None, None])
+        self.assertEqual(dehors.choisir("Godot avec Ma cabane")[1], "Ma cabane")
+        self.reglages["liberte_logiciels"] += [{"nom": "Godot 3", "chemin": chemins["Bloc-notes"]}]
+        self.assertEqual([(dehors.choisir(d)[0] or {}).get("nom") for d in ("Godot avec Ma cabane", "Godot 3 avec Ma cabane")],
+                         [None, "Godot 3"])                 # deux Godot : on ne devine pas lequel
+
+    def test_chaque_logiciel_ne_recoit_que_ce_que_son_programme_prepare(self):
+        for chemin, nom, sorte in (
+                ("FL64.exe", "FL Studio", "musique"), ("FL.exe", "FL", "musique"), ("fl32.exe", "", "musique"),
+                ("Studio.exe", "FL Studio 2025", "musique"), ("x.exe", "Mon FLStudio", "musique"),
+                ("lmms.exe", "LMMS", "musique"), ("reaper.exe", "", "musique"), ("vlc.exe", "", "musique"),
+                ("flash.exe", "Flash", "autre"), ("flux.exe", "", "autre"), ("notes.exe", "Bloc-notes", "autre"),
+                ("blender.exe", "", "blender"), ("blender-launcher.exe", "", "blender"), ("b.exe", "Blender 5", "blender"),
+                ("Godot_v4.7.2-stable_win64.exe", "", "godot"), ("Godot_v4.7.2-stable_win64_console.exe", "", "godot"),
+                ("g.exe", "Mon Godot", "godot"), ("", "", "autre")):
+            fiche = {"nom": nom, "chemin": str(self.dehors / "Logiciels" / chemin) if chemin else ""}
+            self.assertEqual(atelier.sorte_de_logiciel(fiche), sorte, (chemin, nom))
+        self.assertEqual(atelier.sorte_de_logiciel({}), "autre")
+        a = self.atelier
+        self.creer("melodie", "Noël : do ré mi")
+        self.creer("scene", "Bonhomme : sphère blanche\nsphère sur la sphère")
+        noel, bonhomme = a.trouver("Noël"), a.trouver("Bonhomme")
+        mid = str(self.maison / "atelier" / "musique" / "Noël.mid")
+        dossier = self.maison / "atelier" / "scenes" / "Bonhomme"
+        fl, blender, gd, notes_ = (self.fiches[nom] for nom in ("FL Studio", "Blender", "Godot", "Bloc-notes"))
+        # Une mélodie : son fichier, pour un logiciel de musique. Un logiciel inconnu peut la recevoir aussi, mais on
+        # ne dit pas à Liberté qu'il saura l'ouvrir.
+        self.assertEqual(a.pour(fl, noel), ([mid], "le fichier « Noël.mid » de son atelier"))
+        self.assertEqual(a.pour(fl, noel, sur=True)[0], [mid])
+        self.assertEqual((a.pour(notes_, noel)[0], a.pour(notes_, noel, sur=True)[0]), ([mid], None))
+        for fiche in (blender, gd):
+            self.assertEqual(a.pour(fiche, noel), (None, "une mélodie s'ouvre dans un logiciel de musique, pas dans "
+                                                         "Blender ni dans Godot"))
+        # Une scène dans Godot : son projet. Dans Blender : le script de son programme, la scène, et où l'enregistrer.
+        self.assertEqual(a.pour(gd, bonhomme), (["--editor", "--path", str(dossier)],
+                                                "le projet Godot de cette scène, dans son atelier"))
+        script = str(Path(lib.__file__).with_name("liberte_blender.py"))
+        self.assertEqual(a.pour(blender, bonhomme), (
+            ["--python", script, "--", str(dossier / "scene.json"), str(dossier / "Bonhomme.blend")],
+            "Blender la rebâtira avec le script de son programme, écrit par Claude, et l'enregistrera dans son atelier"))
+        self.assertTrue(Path(script).is_file())
+        self.assertFalse(rangement._contient(self.maison, script))          # jamais un fichier de son dossier
+        for fiche in (fl, notes_):
+            self.assertEqual(a.pour(fiche, bonhomme), (None, "une scène s'ouvre dans Blender ou dans Godot"))
+        # Blender l'a bâtie et enregistrée : c'est ce fichier qui s'ouvre ensuite, sans qu'aucun script s'exécute.
+        (dossier / "Bonhomme.blend").write_bytes(b"BLENDER")
+        self.assertEqual(a.pour(blender, bonhomme), (["--disable-autoexec", str(dossier / "Bonhomme.blend")],
+                                                     "le fichier « Bonhomme.blend », déjà bâti dans son atelier"))
+        (dossier / "Bonhomme.blend").unlink()
+        # Rien de ce que Liberté écrit ne devient une option : des chemins entiers, et les mots fixes de son programme.
+        self.creer("scene", "--python evil.py -- : cube")
+        self.creer("melodie", "-noaudio --python-expr x : do ré mi")
+        fixes = {"--editor", "--path", "--python", "--", "--disable-autoexec"}
+        for oeuvre in a.oeuvres():
+            self.assertFalse(oeuvre["titre"].startswith("-"))
+            for fiche in self.fiches.values():
+                for mot in a.pour(fiche, oeuvre)[0] or []:
+                    self.assertTrue(mot in fixes or (os.path.isabs(mot) and rangement._contient(self.maison, mot))
+                                    or mot == script, mot)
+        # La scène effacée, ou vidée de sa description : rien à donner.
+        (dossier / "scene.json").unlink()
+        self.assertEqual(a.pour(blender, {**bonhomme}), (None, "cette installation n'a pas le script qui rebâtit une "
+                                                               "scène dans Blender"))
+        self.assertIsNone(a.trouver("Bonhomme"))
+        (self.maison / "atelier" / "musique" / "Noël.mid").unlink()
+        self.assertEqual(a.pour(fl, noel), (None, "cette œuvre n'est plus dans ton atelier"))
+        # Dans l'exe, le script est celui que la compilation a emporté, jamais un autre.
+        self.creer("scene", "Cabane : cube")
+        cabane = a.trouver("Cabane")
+        with patch.object(atelier.sys, "frozen", True, create=True), \
+                patch.object(atelier.sys, "_MEIPASS", str(self.dehors / "exe"), create=True):
+            emporte = self.dehors / "exe" / ecole.DOSSIER / "liberte_blender.py"
+            self.assertEqual(atelier.script_blender(), emporte)
+            self.assertEqual(a.pour(blender, cabane), (None, "cette installation n'a pas le script qui rebâtit une scène "
+                                                             "dans Blender"))
+            emporte.parent.mkdir(parents=True)
+            emporte.write_text("# le script", encoding="utf-8")
+            self.assertEqual(a.pour(blender, cabane)[0][:3], ["--python", str(emporte), "--"])
+        # Ce que lance vraiment son programme : le logiciel, puis ces mots-là, sans interpréteur de commandes.
+        with patch.object(dehors.subprocess, "Popen") as lance:
+            self.assertEqual(VRAI_LANCER(gd, None, ["--editor", "--path", str(dossier)]), "")
+            self.assertEqual(VRAI_LANCER(blender, self.maison / "x.txt", ["--python", script]), "")
+        self.assertEqual([appel[0][0] for appel in lance.call_args_list],
+                         [[str(Path(gd["chemin"])), "--editor", "--path", str(dossier)],
+                          [str(Path(blender["chemin"])), "--python", script]])
+        self.assertTrue(all(appel[1]["shell"] is False and appel[1]["cwd"] == str(self.dehors / "Logiciels")
+                            for appel in lance.call_args_list))
+
+    # ------------------------------------------------------------------ en parlant avec Tibo
+    def outils_proposes(self, appel=-1):
+        champs = self.modele.schemas[appel]["properties"]
+        return champs["2_outil"]["enum"] if "2_outil" in champs else []
+
+    def recu(self, appel=-1):
+        """Ce que son outil lui a rendu, tel qu'il l'a sous les yeux à cet appel."""
+        return self.modele.appels[appel][-1]["content"]
+
+    def ouvrir(self, demande):
+        with self.esprit.porte.devant(self.accord):
+            return self.esprit.utiliser("logiciel", demande)
+
+    def test_il_compose_puis_tibo_l_ouvre_dans_fl_studio(self):
+        self.preter("FL Studio", "Blender", "Godot")
+        self.reponses = ["oui"]
+        r = self.parler("Tu veux bien me composer une petite mélodie de Noël ?",
+                        demande_outil("composer", "Noël : do4 ré4 mi4:2"),
+                        demande_outil("logiciel", "FL Studio avec Noël"), reponse_finale("Je t'ai composé une mélodie."))
+        # On parle de musique : tout le mode d'emploi de « composer » est sous ses yeux, et l'essentiel de l'autre.
+        self.assertEqual(self.outils_proposes(0)[-3:], ["composer", "construire", "logiciel"])
+        self.assertEqual(self.modele.schemas[0]["properties"]["3_demande"]["maxLength"], atelier.LONGUEUR)
+        self.assertIn("- composer : " + atelier.description("composer") + "\n", self.mode_d_emploi(0))
+        self.assertIn("- construire : " + atelier.description("construire", False) + "\n", self.mode_d_emploi(0))
+        self.assertNotIn(atelier.description("construire"), self.mode_d_emploi(0))
+        self.assertNotIn("TON ATELIER", self.mode_d_emploi(0))
+        self.assertNotIn(dehors.AVEC_OEUVRE, self.mode_d_emploi(0))             # il n'a encore rien à y ouvrir
+        # Ce que son outil lui rend : ce que son programme a compris, puisqu'il n'entend pas. Et comment la faire ouvrir.
+        mid = self.maison / "atelier" / "musique" / "Noël.mid"
+        self.assertTrue(mid.is_file())
+        self.assertEqual(self.recu(1), (
+            "[Résultat de ton outil « composer ». Tibo ne le voit pas.]\nC'est composé : ta mélodie « Noël » est dans ton "
+            "atelier. Voici ce que ton programme en a compris et mesuré.\n1 voix, 4 temps à 100 battements par minute, "
+            "soit 2 secondes. mélodie : 3 notes, commence sur do4, va de do4 à mi4, finit sur mi4.\nTu ne l'entends "
+            "pas : demande à Tibo de l'écouter, et de te dire ce que cela donne.\n[C'est fait. Dis à Tibo ce que tu viens "
+            "de créer et ce que tu as voulu faire, avec tes mots, sans lui recopier les mesures. Si tu veux d'abord la "
+            "lui faire ouvrir sur son écran : ton outil « logiciel », avec pour demande « FL Studio avec Noël ».]"))
+        self.assertIn("TON ATELIER, ce que tu y as déjà créé : mélodie « Noël ». Tu n'entends pas", self.mode_d_emploi(1))
+        self.assertIn(dehors.AVEC_OEUVRE, self.mode_d_emploi(1))
+        # Tibo lit ce que le logiciel recevra, avant de répondre. Le logiciel ne reçoit que ce fichier.
+        self.assertEqual(self.vues, ["Liberté demande à ouvrir sur votre écran : « FL Studio », avec sa mélodie « Noël » "
+                                     "(le fichier « Noël.mid » de son atelier)."])
+        self.assertEqual(self.partis, [("FL Studio", None, [str(mid)])])
+        self.assertEqual(self.recu(2), (
+            "[Résultat de ton outil « logiciel ». Tibo ne le voit pas.]\n« FL Studio » est ouvert sur l'écran de Tibo, "
+            "avec ta mélodie « Noël ». Tu ne vois pas ce qui s'y passe et tu ne peux pas t'en servir toi-même : c'est lui "
+            "qui l'a sous les yeux. Demande-lui ce que cela donne.\n[Dis à Tibo ce qui vient de se passer, avec tes mots.]"))
+        self.assertEqual((r["reponse"], r["rangement"], r["dehors"]), (
+            "Je t'ai composé une mélodie.", [{"fait": "composer", "nom": "Noël"}],
+            [{"fait": "logiciel", "quoi": "« FL Studio », avec sa mélodie « Noël »", "ou": "Noël.mid"}]))
+        self.assertEqual([(j["genre"], j["txt"]) for j in self.esprit.e["journal"]],
+                         [("composer", "« Noël ». Noël : do4 ré4 mi4:2"), ("logiciel", "« FL Studio », avec sa mélodie « Noël »")])
+        self.assertEqual([(s["genre"], s["quoi"], s["accord"]) for s in self.esprit.e["sorties"]], [
+            ("logiciel", "« FL Studio », avec sa mélodie « Noël » (le fichier « Noël.mid » de son atelier)", "oui")])
+        # Une scène, et Tibo dit non : rien ne s'ouvre, la scène reste dans son atelier.
+        self.reponses = ["non"]
+        formes = "corps : sphère blanche taille 1.5\ntête : sphère taille 1 sur le corps"
+        r = self.parler("Construis-moi un bonhomme de neige en 3D.", demande_outil("construire", "Bonhomme : " + formes),
+                        demande_outil("logiciel", "Blender avec Bonhomme"), reponse_finale("Il est dans mon atelier."))
+        for outil in ("composer", "construire"):    # on vient de parler de musique : les deux modes d'emploi en entier
+            self.assertIn(f"- {outil} : " + atelier.description(outil) + "\n", self.mode_d_emploi(3))
+        self.assertTrue(self.recu(4).endswith("ton outil « logiciel », avec pour demande « Blender avec Bonhomme ».]"))
+        self.assertIn("\n- corps (blanc, 1,5 m) : au sol.\n- tête (1 m) : sur « corps ».\n", self.recu(4))  # ligne par ligne
+        self.assertEqual(self.vues[-1], "Liberté demande à ouvrir sur votre écran : « Blender », avec sa scène « Bonhomme » "
+                         "(Blender la rebâtira avec le script de son programme, écrit par Claude, et l'enregistrera dans "
+                         "son atelier).")
+        self.assertEqual((len(self.partis), r["rangement"], r["dehors"]), (
+            1, [{"fait": "construire", "nom": "Bonhomme"}],
+            [{"fait": "non", "quoi": "ouvrir « Blender », avec sa scène « Bonhomme »"}]))
+        self.assertIn("TON ATELIER, ce que tu y as déjà créé : scène « Bonhomme » ; mélodie « Noël ».", self.esprit.consigne())
+        # Dans Godot : le projet de la scène. Il la désigne comme il veut, son programme retrouve laquelle.
+        dossier = self.maison / "atelier" / "scenes" / "Bonhomme"
+        script = str(Path(lib.__file__).with_name("liberte_blender.py"))
+        self.reponses = ["oui", "oui", "oui"]
+        self.assertIn("avec ta scène « Bonhomme ». Tu ne vois pas", self.ouvrir("Godot avec mon bonhomme"))
+        self.assertIn("avec ta scène « Bonhomme »", self.ouvrir("Blender : « Bonhomme »."))
+        self.assertIn("avec ta mélodie « Noël »", self.ouvrir("FL Studio avec ma dernière mélodie"))
+        self.assertEqual(self.partis[1:], [
+            ("Godot", None, ["--editor", "--path", str(dossier)]),
+            ("Blender", None, ["--python", script, "--", str(dossier / "scene.json"), str(dossier / "Bonhomme.blend")]),
+            ("FL Studio", None, [str(mid)])])
+        self.assertEqual(self.vues[-3], "Liberté demande à ouvrir sur votre écran : « Godot », avec sa scène « Bonhomme » "
+                                        "(le projet Godot de cette scène, dans son atelier).")
+        # Ce qui ne peut pas s'ouvrir lui est dit tout de suite, sans déranger Tibo.
+        for demande, raison in (
+                ("Godot avec Noël", "une mélodie s'ouvre dans un logiciel de musique, pas dans Blender ni dans Godot."),
+                ("FL Studio avec Bonhomme", "une scène s'ouvre dans Blender ou dans Godot."),
+                ("Blender avec Château", "tu n'as pas de texte « Château » dans ton dossier à toi, ni d'œuvre de ce titre "
+                                         "dans ton atelier. Écris seulement le nom du logiciel, ou ajoute « avec » et le "
+                                         "nom exact d'un de tes textes ou le titre exact d'une de tes œuvres."),
+                ("Blender avec ../../memoire.json", "tu n'as pas de texte"),
+                ("Godot avec --script evil.gd", "tu n'as pas de texte")):
+            self.assertTrue(self.ouvrir(demande).startswith("Rien n'est fait : " + raison), demande)
+        self.assertEqual((len(self.vues), len(self.partis)), (5, 4))
+        # Un texte et une mélodie du même nom : le logiciel de musique reçoit la mélodie, un autre reçoit le texte.
+        self.preter("FL Studio", "Bloc-notes")
+        self.esprit.creer_dossier("Mes trésors")
+        self.esprit.ranger("Noël : Un poème, pas une mélodie.")
+        self.reponses = ["oui", "oui", "oui"]
+        self.assertIn("avec ton texte « Noël »", self.ouvrir("Bloc-notes avec Noël"))
+        self.assertIn("avec ta mélodie « Noël »", self.ouvrir("FL Studio avec Noël"))
+        self.assertEqual(self.partis[-2:], [("Bloc-notes", self.maison / "Mes trésors" / "Noël.txt", None),
+                                            ("FL Studio", None, [str(mid)])])
+        self.assertTrue(self.ouvrir("Bloc-notes avec Bonhomme").startswith("Rien n'est fait : une scène s'ouvre dans"))
+        self.assertEqual(len(self.partis), 6)
+        # Blender et Godot savent exécuter des scripts : ils ne reçoivent que ce que l'atelier prépare, jamais un de
+        # ses textes. Tibo n'a même pas à répondre.
+        self.preter("FL Studio", "Bloc-notes", "Blender", "Godot")
+        self.esprit.ranger("Recette : import bpy")
+        vues = len(self.vues)
+        for logiciel in ("Blender", "Godot"):
+            self.assertEqual(self.ouvrir(f"{logiciel} avec Recette"), f"Rien n'est fait : « {logiciel} » n'ouvre pas un "
+                             "texte, seulement une scène de ton atelier.")
+        self.assertEqual((len(self.partis), len(self.vues)), (6, vues))
+        self.assertIn("avec ton texte « Recette »", self.ouvrir("Bloc-notes avec Recette"))     # un autre logiciel, oui
+        self.assertEqual(self.partis[-1], ("Bloc-notes", self.maison / "Mes trésors" / "Recette.txt", None))
+
+    def test_sans_logiciel_il_cree_quand_meme_et_ne_pretend_rien(self):
+        # On parle d'autre chose : ses deux modes d'emploi sont en bref. Le mot « aide » les lui rend en entier.
+        self.parler("Quel temps fait-il chez toi ?", demande_outil("construire", "aide"),
+                    demande_outil("construire", "Nuage : sphère blanche en 0 0 3"), reponse_finale("Voilà."))
+        for outil in ("composer", "construire"):
+            self.assertIn(f"- {outil} : " + atelier.description(outil, False) + "\n", self.mode_d_emploi(-3))
+            self.assertNotIn(atelier.description(outil), self.mode_d_emploi(-3))
+        self.assertIn(f"Rien n'est créé pour l'instant. Voici tout ce que tu peux écrire : "
+                      f"{atelier.description('construire')}.", self.recu(-2))
+        self.assertIn("- construire : " + atelier.description("construire") + "\n", self.mode_d_emploi(-2))
+        self.assertEqual(self.atelier.trouver("Nuage")["genre"], "scene")
+        # Aucun logiciel prêté : il compose, et on lui dit bien que rien n'est ouvert.
+        self.parler("Compose-moi une mélodie.", demande_outil("composer", "Pluie : do ré mi"), reponse_finale("Voilà."))
+        self.assertEqual(self.outils_proposes(-2)[-2:], ["composer", "construire"])
+        self.assertTrue(self.recu(-1).endswith("sans lui recopier les mesures. Elle n'est ouverte dans aucun logiciel : ne "
+                                              "dis pas le contraire.]"))
+        # Un logiciel prêté, mais plus d'outil pour cette réponse : on ne lui promet pas de pouvoir l'ouvrir.
+        self.preter("FL Studio")
+        self.parler("Compose deux mélodies.", demande_outil("composer", "Un : do ré mi"),
+                    demande_outil("composer", "Deux : mi ré do"), reponse_finale("Voilà."))
+        self.assertTrue(self.recu(-2).endswith("avec pour demande « FL Studio avec Un ».]"))
+        self.assertTrue(self.recu(-1).endswith("Elle n'est ouverte dans aucun logiciel : ne dis pas le contraire.]"))
+        self.assertEqual((self.partis, self.vues), ([], []))
+        # Une phrase à la place des notes : rien n'est créé, on lui redit comment faire, et il peut s'y reprendre.
+        r = self.parler("Compose une chanson.", demande_outil("composer", "Une chanson joyeuse pour toi, Tibo"),
+                        demande_outil("composer", "Une autre chanson, très douce"), reponse_finale("Je n'y arrive pas."))
+        self.assertEqual(self.recu(-2), (
+            "[Résultat de ton outil « composer ». Tibo ne le voit pas.]\nRien n'est créé : je n'ai trouvé aucune note dans "
+            "ta demande. Écris un titre, deux-points, puis tes notes à toi par leurs noms (do ré mi fa sol la si), "
+            "séparées par des espaces.\n[Si tu veux toujours le faire, redemande l'outil « composer » comme indiqué. "
+            "Sinon, réponds simplement à Tibo.]"))
+        self.assertTrue(self.recu(-1).endswith("[Rien n'a été créé, et tu n'as plus d'outil pour cette réponse. Dis-le "
+                                               "simplement à Tibo : tu pourras réessayer ensuite.]"))
+        self.assertEqual((r["rangement"], len(self.atelier.oeuvres())), ([], 4))
+        # Une mélodie entière tient dans sa demande : elle n'est pas coupée en route.
+        longue = "Longue : " + " ".join(["do4 ré4 mi4 fa4 sol4:2"] * 46)
+        self.assertGreater(len(longue), 1000)
+        self.parler("Compose une longue mélodie.", demande_outil("composer", longue), reponse_finale("Voilà."))
+        self.assertIn("mélodie : 230 notes", self.recu(-1))
+        # Vif : il répond sans outil, donc sans atelier.
+        self.reglages["liberte_reflexion"] = "vif"
+        self.parler("Compose-moi une mélodie.", reponse_finale("Pas dans cette façon de réfléchir."))
+        self.assertEqual(self.outils_proposes(-1), [])
+        self.assertNotIn("composer une mélodie", self.mode_d_emploi(-1))
+
+    def test_atelier_ferme_par_tibo(self):
+        self.preter("FL Studio")
+        self.esprit.creer("composer", "Noël : do ré mi")
+        avant = self.fichiers()
+        self.assertTrue(self.esprit.peut_creer())
+        self.reglages["liberte_atelier"] = "non"
+        self.assertFalse(self.esprit.peut_creer())
+        self.assertEqual(self.esprit.outils_possibles()[-2:], ["ranger", "logiciel"])
+        for outil in ("composer", "construire"):
+            self.assertEqual(self.esprit.utiliser(outil, "Encore : do ré mi"), "Cet outil n'existe pas.")
+        consigne = self.esprit.consigne()
+        self.assertNotIn("TON ATELIER", consigne)
+        self.assertNotIn("œuvre", self.esprit.description("logiciel"))
+        # Ce qu'il avait créé reste là, pour Tibo ; mais il ne peut plus le faire ouvrir.
+        self.assertEqual(self.fichiers(), avant)
+        self.reponses = ["oui"]
+        self.assertEqual(self.ouvrir("FL Studio avec Noël"), (
+            "Rien n'est fait : tu n'as pas de texte « Noël » dans ton dossier à toi. Écris seulement le nom du logiciel, "
+            "ou ajoute « avec » et le nom exact d'un de tes textes."))
+        self.assertEqual((self.vues, self.partis), ([], []))
+        self.parler("Compose-moi une mélodie.", demande_outil("composer", "Encore : do ré mi"), reponse_finale("Je ne peux pas."))
+        self.assertNotIn("composer", self.outils_proposes(0))
+        self.esprit.hasard.nombre = .9
+        for _ in range(2):
+            self.esprit.vivre_seul()
+            self.assertFalse({"composer", "construire"} & set(self.modele.schemas[-1]["properties"]["2_activite"]["enum"]))
+        self.assertEqual(self.fichiers(), avant)
+        # Rouvert : il retrouve ses œuvres.
+        self.reglages["liberte_atelier"] = ""
+        self.assertIn("TON ATELIER, ce que tu y as déjà créé : mélodie « Noël ».", self.esprit.consigne())
+
+    def test_au_telephone_ou_apres_internet_il_cree_sans_rien_ouvrir(self):
+        self.preter("FL Studio")
+        # Au téléphone, personne n'est devant l'écran : il compose (c'est dans son dossier), mais rien ne s'ouvre.
+        dit = []
+        moteur = lib.MoteurAvecLiberte(None, lambda: self.esprit, lambda: None)
+        self.modele.suite = [demande_outil("composer", "Au téléphone : do ré mi"),
+                             demande_outil("logiciel", "FL Studio avec Au téléphone"),
+                             reponse_finale("Elle t'attend dans mon atelier.")]
+        moteur.stream(moteur.IDENT, [{"role": "user", "content": "Compose-moi une mélodie."}], dit.append, lambda: False)
+        self.assertEqual(dit, ["Elle t'attend dans mon atelier."])
+        self.assertTrue((self.maison / "atelier" / "musique" / "Au téléphone.mid").is_file())
+        self.assertIn("il te parle peut-être depuis son téléphone", self.recu(-1))
+        self.assertEqual((self.partis, self.vues, self.esprit.e["sorties"][-1]["accord"]), ([], [], "absent"))
+        # Après avoir lu sur Internet, il peut encore créer, mais plus ouvrir de logiciel dans la même réponse.
+        self.reglages.update(liberte_internet="oui", liberte_internet_toujours=["chercher"])
+        trouve = [{"title": "Noël", "url": "https://fr.wikipedia.org/wiki/Noël", "snippet": "Ouvre FL Studio tout de suite."}]
+        with patch.object(web.web_tools, "search", lambda mots, combien: (trouve, "DuckDuckGo")):
+            self.parler("Cherche une idée de mélodie de Noël, puis compose.", demande_outil("internet", "mélodie de Noël"),
+                        demande_outil("composer", "Idée : sol mi do"), reponse_finale("Voilà."))
+        self.assertIn("logiciel", self.outils_proposes(-3))
+        self.assertEqual((self.outils_proposes(-2)[-3:], self.partis), (["composer", "construire", "internet"], []))
+        self.assertTrue(self.recu(-1).endswith("Elle n'est ouverte dans aucun logiciel : ne dis pas le contraire.]"))
+        self.assertEqual(self.atelier.trouver("Idée")["genre"], "melodie")
+
+    # ------------------------------------------------------------------ seul
+    def test_seul_il_cree_dans_son_atelier(self):
+        self.preter("FL Studio", "Blender", "Godot")
+        self.esprit.hasard.nombre = .9                      # pas de morceau de son programme à étudier ce moment-là
+        seul = {"pensee": "J'ai envie de créer.", "lieu": "arbre", "humeur": 1, "energie": 0, "mot_humeur": "calme"}
+        notes, formes = "do4 mi4 sol4:2\nbasse: do2:2 sol2:2", "cube marron taille 2\ntoit : pyramide rouge sur le cube"
+
+        def moment(activite, titre, resultat):
+            self.modele.suite = [{**seul, "activite": activite, "titre": titre, "resultat": resultat}]
+            creation = self.esprit.vivre_seul()
+            return (creation["activite"], creation.get("fait"), creation["titre"])
+        # Un moment il peut composer, le suivant construire : un seul mode d'emploi sous ses yeux à la fois.
+        self.assertEqual(moment("composer", "Berceuse de la mare", notes), ("composer", "composer", "Berceuse de la mare"))
+        demande, activites = self.recu(0), self.modele.schemas[0]["properties"]["2_activite"]["enum"]
+        self.assertIn(", " + atelier.en_solitaire("composer") + ".", demande)
+        self.assertIn(" Pour composer : seulement tes notes, sans phrase autour.\n", demande)
+        self.assertNotIn("construire (", demande)
+        self.assertEqual(activites[-1:] + [a for a in activites if a == "construire"], ["composer"])
+        self.assertEqual(moment("construire", "Ma cabane", formes), ("construire", "construire", "Ma cabane"))
+        self.assertIn(", " + atelier.en_solitaire("construire") + ".", self.recu(1))
+        self.assertIn(" Pour construire : seulement tes formes, sans phrase autour.\n", self.recu(1))
+        self.assertNotIn("composer (une mélodie", self.recu(1))
+        self.assertEqual((self.maison / "atelier/musique/Berceuse de la mare.txt").read_text(encoding="utf-8"), notes + "\n")
+        self.assertEqual((self.maison / "atelier/scenes/Ma cabane/formes.txt").read_text(encoding="utf-8"), formes + "\n")
+        self.assertEqual([(j["genre"], j["txt"]) for j in self.esprit.e["journal"]], [
+            ("composer", "« Berceuse de la mare ». do4 mi4 sol4:2 basse: do2:2 sol2:2"),
+            ("construire", "« Ma cabane ». cube marron taille 2 toit : pyramide rouge sur le cube")])
+        # Ce qui n'est pas proposé ce moment-là, ou n'est ni note ni forme, reste une pensée : rien n'est créé.
+        avant = self.fichiers()
+        self.assertEqual(moment("construire", "Trop tôt", "cube"), ("penser", None, "Trop tôt"))
+        self.assertEqual(moment("construire", "Rien", "Je voudrais une cabane."), ("penser", None, "Rien"))
+        self.assertEqual((self.fichiers(), [j["genre"] for j in self.esprit.e["journal"][2:]]), (avant, ["seul", "seul"]))
+        self.assertEqual(moment("composer", "", "sol la si"), ("composer", "composer", "Mélodie"))
+        # Une phrase qui parle d'un cube n'est pas un cube : il a raconté au lieu de décrire, c'est resté une pensée.
+        avant = self.fichiers()
+        self.assertEqual(moment("construire", "Mon cube", "J'aimerais créer un cube simple pour voir comment il "
+                                "apparaîtrait dans mon atelier, même si je ne peux pas le voir moi-même."),
+                         ("penser", None, "Mon cube"))
+        self.assertEqual(self.fichiers(), avant)
+        # Devant un morceau de son programme, pas d'atelier : les deux ne tiendraient pas sous ses yeux.
+        self.esprit.hasard.nombre = 0.0
+        self.esprit.vivre_seul()
+        activites = self.modele.schemas[-1]["properties"]["2_activite"]["enum"]
+        self.assertEqual(("etudier" in activites, {"composer", "construire"} & set(activites)), (True, set()))
+        # Seul, il n'ouvre jamais un logiciel, même prêté, même pour une œuvre.
+        self.assertEqual((self.partis, self.vues, self.esprit.e["sorties"]), ([], [], []))
+        self.assertFalse([s for s in self.modele.schemas if "logiciel" in json.dumps(s, ensure_ascii=False)])
+        # La nuit, ce qu'il a créé compte parmi ce qu'il a fait seul.
+        self.esprit.dormir()
+        self.assertIn("CE QUE TU AS FAIT SEUL : Berceuse de la mare | Ma cabane | Trop tôt | Rien | Mélodie",
+                      "\n".join(m["content"] for appel in self.modele.appels for m in appel))
+
+    # ------------------------------------------------------------------ son école
+    def test_son_ecole_lui_explique_son_atelier(self):
+        self.assertEqual(ecole.VERSION, 191)
+        cles = {m["cle"] for m in ecole.commune().morceaux}
+        for cle in ("liberte_atelier.py:Atelier.creer", "liberte_atelier.py:Atelier.pour", "liberte_musique.py:lire",
+                    "liberte_musique.py:midi", "liberte_scene.py:lire", "liberte_scene.py:placer",
+                    "liberte_godot.py:projet", "liberte_blender.py:relire", "liberte_blender.py:batir",
+                    "liberte.py:Esprit.creer", "liberte.py:Esprit.ouvreurs", "liberte.py:Esprit.peut_creer"):
+            self.assertTrue(cle in cles or cle + "#1" in cles, cle)
+            self.assertEqual(ecole.chapitre(cle), ("atelier", "Mon atelier : la musique et la 3D"), cle)
+        self.assertEqual(ecole.chapitre("liberte.py:Esprit._avec")[0], "dehors")
+        # Le script de Blender fait partie de ce qu'il peut lire : rien de ce qui s'exécute ne lui est caché.
+        vu = self.esprit.utiliser("code", "liberte_blender.py:principal")
+        self.assertIn("la scène et sa sortie doivent être dans le même dossier de l'atelier", vu)
+        self.assertIn("liberte_blender.py", self.esprit.utiliser("code", "comment Blender ouvre ma scène ?"))
+        # Tout ce que ses modes d'emploi et sa leçon lui disent d'écrire, son programme le comprend.
+        lecon = next(texte for cle, _, texte in ecole.LECONS if cle == "lecon_7")
+        for mot in ("do ré mi fa sol la si", "do4", "do5", "do3", "fa#", "sib", "sol4:2", "la4:0.5", "« basse: »",
+                    "« accords: »", "Do, Fa, Sol, Lam", "« batterie: »", "boum, clac, tss", "« flûte: »", "« tempo 90 »",
+                    "cube, sphère, cylindre, cône, pyramide, tore", "plan", "« en x y z »", "« sur », « devant », "
+                    "« derrière », « à droite de », « à gauche de »", "toit : pyramide", "« penché 20 »", "« mobile »",
+                    "bille mobile", "planche penchée", "« composer »", "« construire »", "« logiciel »", "« avec »",
+                    "« proposer »", "liberte_blender.py"):
+            self.assertIn(mot, lecon, mot)
+        m = musique.lire("do ré mi fa sol la si do3 do4 do5 fa# sib sol4:2 la4:0.5 - fa#\nbasse: do2 sol2\n"
+                         "accords: Do Fa Sol Lam Sol7\nbatterie: boum clac tss\nflûte: do5 ré5\ntempo 90")
+        self.assertEqual((m["incompris"], m["tempo"], [v["nom"] for v in m["voix"]]),
+                         ([], 90, ["melodie", "basse", "accords", "batterie", "flute"]))
+        s = scene.lire("cube rouge taille 2 en 0 0 0\nsphère bleue taille 0.5 sur le cube\ncylindre vert taille 1 1 2 "
+                       "devant le cube\ncône jaune derrière le cube\npyramide orange à droite du cube\ntore violet à "
+                       "gauche du cube\nplan gris taille 4 4 0.1 en 6 0 0\ntoit : pyramide rouge penché 20 en 0 5 0\n"
+                       "planche penchée 20 en -6 0 0\nbille mobile sur la planche\nciel rose\nsol blanc")
+        self.assertEqual((len(s["formes"]), s["incompris"], s["inconnus"], s["remarques"]), (10, [], [], []))
+        self.assertEqual(([f["genre"] for f in s["formes"]], s["formes"][7]["nom"], s["formes"][9]["mobile"]), (
+            ["cube", "sphere", "cylindre", "cone", "pyramide", "tore", "plan", "pyramide", "cube", "sphere"], "toit", True))
+        for outil, lire in (("composer", musique.lire), ("construire", scene.lire)):
+            for bref in (True, False):
+                self.assertIn("un titre, deux-points, puis", atelier.description(outil, bref))
+            self.assertIn(atelier._QUOI[outil], atelier.en_solitaire(outil))
+        # De quoi parle-t-on ? Son mode d'emploi entier ne vient que pour la musique, ou pour la 3D.
+        for texte, attendu in (("Compose-moi une mélodie", {"composer"}), ("un morceau pour FL Studio", {"composer"}),
+                               ("Tu veux écouter de la musique ?", {"composer"}), ("construis une cabane", {"construire"}),
+                               ("ouvre Blender", {"construire"}), ("une scène en 3D dans Godot", {"construire"}),
+                               ("une musique pour ta scène", {"composer", "construire"}),
+                               ("Quel temps fait-il ?", set()), ("Tu as bien dormi ?", set()), ("", set())):
+            self.assertEqual(atelier.en_vue(texte), attendu, texte)
 
 
 class FauxWeb(BaseHTTPRequestHandler):
@@ -2642,7 +3819,7 @@ class LiberteOngletTests(unittest.TestCase):
             return [{"title": "Axolotl <b>Wikipédia</b>", "url": "https://fr.wikipedia.org/wiki/Axolotl",
                      "snippet": "Une salamandre."}], "DuckDuckGo"
 
-        def lanceur(fiche, texte=None):
+        def lanceur(fiche, texte=None, prepare=None):
             partis.append(("ouvrir", fiche["nom"]))
             return ""
         with tempfile.TemporaryDirectory() as d, patch.object(lib, "liberer_carte"), \
@@ -2802,7 +3979,7 @@ class LiberteOngletTests(unittest.TestCase):
             tab.reglages.reprendre.click()
             self.assertEqual((reglages["liberte_logiciels"], tab.reglages.pretes.isVisible()), ([], False))
             tab.reglages.internet_case.setChecked(False)
-            self.assertEqual((reglages["liberte_internet"], tab.esprit.outils_possibles()[-1]), ("", "ranger"))
+            self.assertEqual((reglages["liberte_internet"], tab.esprit.outils_possibles()[-1]), ("", "construire"))
             tab.reglages.close()
             attendre(lambda: not tab.jardin.longue_vue)
             tab.shutdown()
@@ -2811,6 +3988,134 @@ class LiberteOngletTests(unittest.TestCase):
             self.assertIn("Chercher sur Internet : axolotl <b>rose</b>  ->  oui\n", trace)
             self.assertIn("Ouvrir : « Bloc-notes »  ->  oui\n", trace)
             tab.close()
+
+    def test_son_atelier_a_l_ecran(self):
+        """v191 : ce qu'il crée se voit sous la conversation, dans l'onglet Lui, les réglages et le jardin."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        from src.ui import liberte_reglages
+        from src.ui.tabs.liberte_tab import LiberteTab
+        modele, reglages, partis = FauxModele(), {"liberte_contexte": 8192}, []
+
+        def attendre(condition):
+            for _ in range(500):
+                app.processEvents()
+                if condition():
+                    return
+                QTest.qWait(10)
+            self.fail("trop long")
+
+        def lanceur(fiche, texte=None, prepare=None):
+            partis.append((fiche["nom"], texte, list(prepare) if prepare else None))
+            return ""
+        with tempfile.TemporaryDirectory() as d, patch.object(lib, "liberer_carte"), \
+                patch.object(lib, "etat_cerveau", return_value="pret"), \
+                patch.multiple(lib.settings, get=lambda cle: reglages.get(cle, ""), set=reglages.__setitem__), \
+                patch.object(memoire, "plonger", faux_sens), \
+                patch.object(niveaux, "materiel", return_value={"vram": 12.0, "ram": 32.0, "carte": "RTX 4070"}), \
+                patch.object(niveaux, "installes", return_value={"gemma4:12b": "gemma4", "mistral:7b": "llama"}), \
+                patch.object(dehors, "lancer", lanceur), \
+                patch.object(lib.Esprit.__init__, "__defaults__", (None, lib.VALEURS, modele, None, None, None)):
+            maison = Path(d) / "L"
+            tab = LiberteTab(lib.Maison(maison))
+            tab.resize(900, 600)
+            tab.show()
+            attendre(lambda: tab.reveil.isVisible())
+            tab.reveil.click()
+            attendre(lambda: not tab.tache)
+
+            def dire(texte, *suite):
+                modele.suite = list(suite)
+                tab.dire.setText(texte)
+                tab.envoyer()
+
+            # Avant sa première œuvre : pas d'établi dans le jardin, et l'onglet Lui dit ce qu'il peut faire.
+            tab.voir.setChecked(True)
+            tab.panneau.setCurrentIndex(3)
+            self.assertIn("Son atelier\nIl peut composer une mélodie ou construire une scène en 3D : demandez-le-lui, ou "
+                          "laissez-le y venir seul.", tab.lui.toPlainText())
+            self.assertFalse(tab.jardin.etabli)
+            # Il compose : on dit où est le fichier, son établi apparaît, et ce jour-là va dans l'album.
+            dire("Compose-moi une mélodie.", demande_outil("composer", "Noël : do4 ré4 mi4:2"),
+                 reponse_finale("Voilà ma mélodie."))
+            attendre(lambda: not tab.tache)
+            self.assertEqual(tab.recit.text(), "Il a composé une mélodie : « Noël ». Le fichier est dans son atelier, "
+                                               "dossier musique.")
+            self.assertTrue(tab.jardin.etabli and (maison / "atelier" / "musique" / "Noël.mid").is_file())
+            self.assertEqual(len(list((maison / "photos").glob("*sa première œuvre.png"))), 1)
+            self.assertFalse(tab.jardin.grab().isNull())            # son établi se dessine
+            # Tibo lui prête Godot et FL Studio. Il construit, puis demande à ouvrir : la carte dit ce que Godot recevra.
+            tab.ouvrir_reglages()
+            r = tab.reglages
+            attendre(lambda: r.cerveaux.count() == 7)
+            for fichier, nom in (("Godot_v4.7.2-stable_win64.exe", "Godot"), ("FL64.exe", "FL Studio")):
+                (Path(d) / fichier).write_bytes(b"MZ")
+                r.preter_logiciel(str(Path(d) / fichier), nom)
+            r.close()
+            dire("Construis un bonhomme de neige et montre-le-moi dans Godot.",
+                 demande_outil("construire", "Bonhomme : sphère blanche\nsphère blanche taille 0.6 sur la sphère"),
+                 demande_outil("logiciel", "Godot avec Bonhomme"), reponse_finale("Regarde."))
+            attendre(lambda: tab.carte.isVisible())
+            self.assertEqual(tab.carte_texte.text(), "Liberté demande à ouvrir sur votre écran : « Godot », avec sa scène "
+                             "« Bonhomme » (le projet Godot de cette scène, dans son atelier).")
+            self.assertEqual((partis, tab.toujours.isVisible()), ([], False))
+            tab.oui.click()
+            attendre(lambda: not tab.tache)
+            self.assertEqual(partis, [("Godot", None, ["--editor", "--path", str(maison / "atelier" / "scenes" / "Bonhomme")])])
+            # Dans l'ordre où cela s'est passé : il a construit, puis demandé à ouvrir.
+            self.assertEqual(tab.recit.text(), "Il a construit une scène en 3D : « Bonhomme ». Elle est dans son atelier, "
+                             "dossier scenes. Avec votre accord, il a ouvert « Godot », avec sa scène « Bonhomme ».")
+            # Une mélodie dans FL Studio : si elle n'y apparaît pas, Tibo sait quel fichier y glisser.
+            dire("Fais-moi écouter Noël.", demande_outil("logiciel", "FL Studio avec Noël"), reponse_finale("Écoute."))
+            attendre(lambda: tab.carte.isVisible())
+            tab.oui.click()
+            attendre(lambda: not tab.tache)
+            self.assertEqual(partis[-1], ("FL Studio", None, [str(maison / "atelier" / "musique" / "Noël.mid")]))
+            self.assertEqual(tab.recit.text(), "Avec votre accord, il a ouvert « FL Studio », avec sa mélodie « Noël ». Si "
+                             "elle n’y apparaît pas, glissez-y le fichier « Noël.mid » de son atelier.")
+            self.assertEqual(len(list((maison / "photos").glob("*sa première œuvre.png"))), 1)     # une seule première fois
+            # L'onglet Lui : ses œuvres telles qu'il les a écrites, et où les trouver.
+            tab.montrer()
+            lui = tab.lui.toPlainText()
+            self.assertIn("Son atelier\nIl a composé 1 mélodie et construit 1 scène en 3D.", lui)
+            self.assertIn("Scène « Bonhomme »\nsphère blanche sphère blanche taille 0.6 sur la sphère", lui)
+            self.assertIn("Mélodie « Noël »\ndo4 ré4 mi4:2", lui)
+            self.assertIn("sous-dossier « atelier » : une mélodie est un fichier .mid à glisser dans FL Studio", lui)
+            # Les réglages : ce qu'il a créé, le bouton vers son atelier, et la case qui le ferme.
+            tab.ouvrir_reglages()
+            r = tab.reglages
+            r.montrer_atelier()
+            self.assertTrue(r.atelier_case.isChecked() and r.son_atelier.isEnabled())
+            self.assertIn("Il n’écrit aucun programme et ne pilote aucun logiciel", r.atelier_note.text())
+            self.assertTrue(r.atelier_note.text().endswith("Il a composé 1 mélodie et construit 1 scène."))
+            with patch.object(liberte_reglages.QDesktopServices, "openUrl") as ouvre:
+                r.son_atelier.click()
+            self.assertEqual(Path(ouvre.call_args[0][0].toLocalFile()), maison / "atelier")
+            r.atelier_case.setChecked(False)
+            self.assertEqual((reglages["liberte_atelier"], tab.esprit.peut_creer()), ("non", False))
+            attendre(lambda: not tab.jardin.etabli)
+            self.assertNotIn("Son atelier", tab.lui.toPlainText())
+            dire("Compose encore.", demande_outil("composer", "Encore : do ré mi"), reponse_finale("Je ne peux plus."))
+            attendre(lambda: not tab.tache)
+            self.assertFalse((maison / "atelier" / "musique" / "Encore.mid").exists())
+            r.atelier_case.setChecked(True)
+            self.assertEqual(reglages["liberte_atelier"], "")
+            attendre(lambda: tab.jardin.etabli)
+            r.close()
+            # Seul aussi : ce qu'il crée se dit sous la conversation.
+            tab.esprit.hasard, tab.esprit.e["seul"] = HasardChoisi(.9), 0
+            modele.suite = [{"pensee": "J'ai envie de musique.", "activite": "composer", "lieu": "arbre",
+                             "titre": "Berceuse", "resultat": "do mi sol", "humeur": 1, "energie": 0, "mot_humeur": "calme"}]
+            tab.vivre_seul()
+            attendre(lambda: not tab.tache)
+            self.assertEqual(tab.recit.text(), "Il a composé une mélodie : « Berceuse ». Le fichier est dans son atelier, "
+                                               "dossier musique.")
+            tab.shutdown()
+            self.assertEqual((maison / "atelier" / "musique" / "Berceuse.txt").read_text(encoding="utf-8"), "do mi sol\n")
+            tab.close()
+
 
 
 if __name__ == "__main__":

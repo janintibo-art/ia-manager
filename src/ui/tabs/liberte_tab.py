@@ -472,7 +472,10 @@ class LiberteTab(QWidget):
     A_LUI = {"cree": "Il vient de créer un dossier à lui : « {nom} ».",
              "range": "Il a rangé « {nom} » dans son dossier à lui.",
              "suite": "Il a continué « {nom} » dans son dossier à lui.",
-             "jete": "Il a jeté « {nom} » : ce texte reste dans la corbeille de son dossier."}
+             "jete": "Il a jeté « {nom} » : ce texte reste dans la corbeille de son dossier.",
+             # son atelier : il a écrit des notes ou des formes, son programme en a fait les fichiers
+             "composer": "Il a composé une mélodie : « {nom} ». Le fichier est dans son atelier, dossier musique.",
+             "construire": "Il a construit une scène en 3D : « {nom} ». Elle est dans son atelier, dossier scenes."}
 
     def apres_parole(self, appris=(), corriges=(), pages=(), repris=False, rangement=(), sorties=()):
         e = self.esprit.e
@@ -481,12 +484,16 @@ class LiberteTab(QWidget):
             self.jardin.joie = .8
         if any(t["fait"] in ("cherche", "page", "suite") for t in sorties):
             self.jardin.aller_vers("longue-vue")
-        if rangement:
+        oeuvres = [f for f in rangement if f["fait"] in lib.atelier.DESCRIPTIONS]
+        if len(rangement) > len(oeuvres):
             self.jardin.aller_vers("coffre")
+        if oeuvres:
+            self.vers_l_etabli(len(oeuvres))
         if any(f["fait"] == "cree" for f in rangement):
             self.photo("son dossier")           # une grande étape : elle va dans l'album
-        recit = [*(self.DEHORS[t["fait"]].format(quoi=lib.court(t["quoi"], 90)) for t in sorties),
-                 *(self.A_LUI[f["fait"]].format(nom=f["nom"]) for f in rangement),
+        a_lui = [(f in oeuvres, self.A_LUI[f["fait"]].format(nom=f["nom"])) for f in rangement]
+        # Dans l'ordre où cela s'est passé : il crée une œuvre puis demande à l'ouvrir, il lit puis il range.
+        recit = [*(d for o, d in a_lui if o), *(self.sortie_dite(t) for t in sorties), *(d for o, d in a_lui if not o),
                  *(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
                  *(f"Correction notée dans son carnet, page « {titre} »." for titre in pages),
                  *(["Vos mots sont gardés tels quels dans sa mémoire."] * bool(repris))]
@@ -494,6 +501,20 @@ class LiberteTab(QWidget):
         if self.reglages is not None and self.reglages.isVisible():
             self.reglages.montrer_cerveau()     # la vitesse vient d'être mesurée
         self.afficher_fil()
+
+    def sortie_dite(self, trace):
+        """Ce que l'écran dit d'une de ses sorties : une recherche, une page lue, un logiciel ouvert.
+        Un logiciel de musique n'ouvre pas toujours le fichier qu'on lui tend : Tibo sait alors où le prendre."""
+        return self.DEHORS[trace["fait"]].format(quoi=lib.court(trace["quoi"], 90)) + (
+            f" Si elle n’y apparaît pas, glissez-y le fichier « {trace['ou']} » de son atelier."
+            if trace.get("ou") else "")
+
+    def vers_l_etabli(self, nouvelles):
+        """Il vient de créer dans son atelier : son établi apparaît, il y va, et sa première œuvre va dans l'album."""
+        self.jardin.etabli = True
+        self.jardin.aller_vers("etabli")
+        if len(self.esprit.atelier.oeuvres()) <= nouvelles:
+            self.photo("sa première œuvre")
 
     def apres_mobile(self):
         self.repit = REPIT
@@ -506,6 +527,10 @@ class LiberteTab(QWidget):
 
         def suite(c):
             self.jardin.bulle = "?" if c["activite"] == "questionner" else ""
+            if c.get("fait") in lib.atelier.DESCRIPTIONS:       # une mélodie ou une scène, faite seul
+                self.vers_l_etabli(1)
+                self.recit.setText(self.A_LUI[c["fait"]].format(nom=c["titre"]))
+                return
             if c["activite"] == "ranger":       # le dossier qu'il a créé lui-même : son coffre, dans le jardin
                 self.jardin.aller_vers("coffre")
                 if c.get("fait") == "cree":
@@ -640,6 +665,7 @@ class LiberteTab(QWidget):
             return
         e, page = self.esprit.e, self.panneau.currentIndex()
         self.jardin.longue_vue = dehors.internet_ouvert()       # sa longue-vue n'est là que si Internet lui est ouvert
+        self.jardin.etabli = self.esprit.peut_creer() and self.esprit.atelier.existe()
 
         def quand(t):
             return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m} à {datetime.fromtimestamp(t):%H:%M}</span><br>"
@@ -710,6 +736,27 @@ class LiberteTab(QWidget):
                     envie += (f"<h3>Son dossier à lui</h3><p style='color:{style.TEXT_MUTED}'>Il peut créer un dossier "
                               "rien qu’à lui et y ranger ce qu’il veut. Il ne l’a pas encore fait : c’est lui qui "
                               "décide quand, et quel nom il lui donne.</p>")
+            if self.esprit.peut_creer():
+                # Son atelier : ses cinq œuvres les plus récentes, telles qu'il les a écrites, et où les trouver.
+                oeuvres, atelier = self.esprit.atelier.oeuvres(), self.esprit.atelier
+                melodies = sum(1 for o in oeuvres if o["genre"] == "melodie")
+
+                def oeuvre(o):
+                    return (f"<p>{quand(o['t'])}<b>{propre(lib.atelier.GENRES[o['genre']]['titre'])} "
+                            f"« {propre(o['titre'])} »</b><br>{propre(lib.court(atelier.relire(o, 400), 220))}</p>")
+                envie += ("<h3>Son atelier</h3><p>"
+                          + (f"Il a composé {melodies} mélodie{'s' if melodies > 1 else ''} et construit "
+                             f"{len(oeuvres) - melodies} scène{'s' if len(oeuvres) - melodies > 1 else ''} en 3D."
+                             if oeuvres else "Il peut composer une mélodie ou construire une scène en 3D : "
+                                             "demandez-le-lui, ou laissez-le y venir seul.")
+                          + "</p>" + "".join(oeuvre(o) for o in oeuvres[:5])
+                          + f"<p style='color:{style.TEXT_MUTED}'>Il écrit des notes ou des formes, et son programme "
+                            "en fait les fichiers : il n’écrit aucun programme et ne pilote aucun logiciel. Tout est "
+                            f"dans son dossier, sous-dossier « {propre(atelier.racine().name)} » : une mélodie est "
+                            "un fichier .mid à glisser dans FL Studio, une scène est un projet Godot (Importer, "
+                            "fichier project.godot). Si vous lui prêtez ces logiciels ou Blender, il peut vous "
+                            "proposer d’y ouvrir une œuvre. Il n’entend pas et ne voit pas ce qu’il crée : "
+                            "dites-lui ce que cela donne.</p>")
             # Internet et les logiciels prêtés : ce qui lui est ouvert, et ses dernières demandes avec la réponse.
             pretes, en_ligne = dehors.logiciels(), dehors.internet_ouvert()
             if en_ligne or pretes or e["sorties"]:

@@ -14,7 +14,9 @@ LIEUX = {"caillou": (20, 47, "du caillou"), "mare": (74, 45, "de la mare"), "arb
 COFFRE = (32, 51, "de son coffre")
 # Sa longue-vue : elle n'est là que lorsque Tibo lui a ouvert Internet. Il y regarde le monde, il n'y va pas.
 LONGUE_VUE = (50, 30, "de sa longue-vue")
-A_LUI = {"coffre": COFFRE, "longue-vue": LONGUE_VUE}
+# Son établi : il apparaît quand il a créé une première œuvre dans son atelier, une mélodie ou une scène en 3D.
+ETABLI = (91, 52, "de son établi")
+A_LUI = {"coffre": COFFRE, "longue-vue": LONGUE_VUE, "etabli": ETABLI}
 HERBES = [((i * 37.7) % 100, 25 + (i * i * 7.3) % 35, .5 + (i % 5) * .16) for i in range(90)]
 ETOILES = [((i * 61.8) % 100, (i * i * 3.7) % 19, .6 + (i % 3) * .4) for i in range(50)]
 
@@ -32,6 +34,7 @@ class Jardin(QWidget):
         self.joie = 0.0
         self.actif = False
         self.longue_vue = False     # vrai quand Tibo lui a ouvert Internet
+        self.etabli = False         # vrai quand il a déjà créé quelque chose dans son atelier
         self.setMinimumHeight(210)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Le jardin de Liberté")
@@ -118,6 +121,8 @@ class Jardin(QWidget):
             choses.append((COFFRE[1], "coffre"))
         if self.longue_vue:
             choses.append((LONGUE_VUE[1], "longue-vue"))
+        if self.etabli:
+            choses.append((ETABLI[1], "etabli"))
         if self.etat:
             choses.append((self.etat["y"], ""))
         for _, nom in sorted(choses):
@@ -221,6 +226,17 @@ class Jardin(QWidget):
             trait(p, c("#d9b35c"), 1.75 * u, (1.5 * u, -4.9 * u), (2.1 * u, -5.25 * u))
             rond(p, 2.55 * u, -5.55 * u, .5 * u, .72 * u, melange((150, 190, 205), (200, 232, 240), jour))
             trait(p, c("#d9b35c"), .95 * u, (-2.6 * u, -2.3 * u), (-2.1 * u, -2.6 * u))
+        elif nom == "etabli":
+            # Une petite table de bois. Dessus, ce qu'il y fait : deux formes, et une note de musique au-dessus.
+            for x in (-2.3, 2.3):
+                trait(p, c("#5e3d28"), .5 * u, (x * u, 0), (x * u, -2.6 * u))
+            trait(p, c("#a06a43"), .8 * u, (-3.1 * u, -2.8 * u), (3.1 * u, -2.8 * u))
+            cube = QPainterPath()
+            cube.addRoundedRect(QRectF(-2.2 * u, -4.9 * u, 1.7 * u, 1.7 * u), .2 * u, .2 * u)
+            p.fillPath(cube, c("#5b8fd6"))
+            rond(p, 1.2 * u, -4.1 * u, .9 * u, .9 * u, c("#f2a03d"))
+            trait(p, c("#f6efd9"), .28 * u, (.1 * u, -6.3 * u), (.1 * u, -8.3 * u), (1.2 * u, -7.9 * u))
+            rond(p, -.35 * u, -6.3 * u, .55 * u, .42 * u, c("#f6efd9"))
         elif nom == "coquillage":
             forme = QPainterPath()
             forme.addEllipse(QPointF(0, -1.4 * u), 2.4 * u, 2.4 * u)
