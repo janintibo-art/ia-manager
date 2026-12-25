@@ -1,5 +1,9 @@
 """Onglet Liberté : un petit être numérique qui parle, raisonne, se souvient, choisit et dort."""
+import ast
+import functools
 import html
+import re
+import textwrap
 import threading
 import time
 from datetime import datetime
@@ -23,6 +27,74 @@ from src.ui.workers import CancellableFunctionWorker, DownloadWorker, FunctionWo
 
 REPIT = 75          # secondes entre deux moments à lui
 SEULS_MAX = 8       # puis il s'endort et libère la carte graphique
+_CODE = re.compile(r"```[ \t]*[\w+#.-]*[ \t]*\n(.*?)(?:\n?[ \t]*```|\Z)", re.S)    # du code entre deux barrières ```
+LIGNES_LUES = 80        # au-delà, on ne cherche plus de programme sans barrières dans ce qu'il dit
+
+
+def en_lignes(texte):
+    """Un texte prêt pour l'écran : ses retours à la ligne, et les espaces du début de ses lignes. Sans eux, le
+    décalage d'un programme disparaîtrait, et un programme Python ne voudrait plus rien dire."""
+    return re.sub(r"(?m)^ +", lambda m: "&nbsp;" * len(m.group()), html.escape(str(texte))).replace("\n", "<br>")
+
+
+_SIGNES = (ast.Call, ast.Constant, ast.FunctionDef, ast.For, ast.While, ast.If, ast.Try, ast.Import, ast.ImportFrom)
+
+
+def _du_python(lignes):
+    """Vrai si ces lignes forment ensemble un programme Python bien écrit : deux lignes au moins, aucune qui ne soit
+    qu'un mot posé là (« Voilà », « Tibo : bonjour » se lisent aussi comme du Python), et au moins un signe de
+    programme (« joie = partage » n'en a pas). Le vrai Python sert seulement à les lire : rien n'est lancé."""
+    if sum(1 for ligne in lignes if ligne.strip()) < 2:
+        return False
+    try:
+        arbre = ast.parse(textwrap.dedent("\n".join(lignes)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    if not any(isinstance(n, _SIGNES) for n in ast.walk(arbre)):
+        return False
+    return all(isinstance(n.value, ast.Call) if isinstance(n, ast.Expr)
+               else n.value is not None if isinstance(n, ast.AnnAssign) else True for n in arbre.body)
+
+
+@functools.lru_cache(maxsize=256)
+def code_nu(texte):
+    """Les programmes Python qu'il montre sans les mettre entre deux barrières : pour chacun, le rang de sa première
+    ligne et celui de la ligne qui le suit. On prend chaque fois le plus long morceau qui se lit comme du Python."""
+    lignes, trouves, i = texte.split("\n"), [], 0
+    if len(lignes) > LIGNES_LUES:
+        return ()
+    while i < len(lignes):
+        j = len(lignes) if lignes[i].strip() else 0
+        while j > i and not (lignes[j - 1].strip() and _du_python(lignes[i:j])):
+            j -= 1
+        if j > i:
+            trouves.append((i, j))
+        i = max(j, i + 1)
+    return tuple(trouves)
+
+
+def _en_code(code):
+    return (f"<pre style='white-space:pre-wrap; font-family:monospace; background-color:{style.CODE_BG}; "
+            f"color:{style.CODE_FG}; margin:6px 0px'>{html.escape(code)}</pre>")
+
+
+def _hors_barrieres(texte):
+    """Ce qu'il dit en dehors de ses barrières : un programme Python écrit là est affiché comme du code lui aussi."""
+    lignes, morceaux, fin = texte.split("\n"), [], 0
+    for debut, apres in code_nu(texte):
+        morceaux += [en_lignes("\n".join(lignes[fin:debut]).strip("\n")), _en_code("\n".join(lignes[debut:apres]))]
+        fin = apres
+    return "".join(morceaux) + en_lignes("\n".join(lignes[fin:]).strip("\n") if morceaux else texte)
+
+
+def en_html(texte):
+    """Ce qu'il dit, prêt pour l'écran. Le code qu'il montre, entre deux barrières ``` ou sans barrières, est affiché
+    tel qu'il l'a écrit, en lettres de même largeur, sur un fond à part."""
+    morceaux, fin = [], 0
+    for bloc in _CODE.finditer(texte):
+        morceaux += [_hors_barrieres(texte[fin:bloc.start()].strip("\n")), _en_code(bloc.group(1))]
+        fin = bloc.end()
+    return "".join(morceaux) + _hors_barrieres(texte[fin:].strip("\n") if morceaux else texte[fin:])
 
 
 class PenseeWorker(CancellableFunctionWorker):
@@ -485,13 +557,13 @@ class LiberteTab(QWidget):
         if any(t["fait"] in ("cherche", "page", "suite") for t in sorties):
             self.jardin.aller_vers("longue-vue")
         oeuvres = [f for f in rangement if f["fait"] in lib.atelier.DESCRIPTIONS]
-        if len(rangement) > len(oeuvres):
+        if any(f["fait"] not in ("coder", *lib.atelier.DESCRIPTIONS) for f in rangement):
             self.jardin.aller_vers("coffre")
         if oeuvres:
             self.vers_l_etabli(len(oeuvres))
         if any(f["fait"] == "cree" for f in rangement):
             self.photo("son dossier")           # une grande étape : elle va dans l'album
-        a_lui = [(f in oeuvres, self.A_LUI[f["fait"]].format(nom=f["nom"])) for f in rangement]
+        a_lui = [(f in oeuvres, self.fait_dit(f)) for f in rangement]
         # Dans l'ordre où cela s'est passé : il crée une œuvre puis demande à l'ouvrir, il lit puis il range.
         recit = [*(d for o, d in a_lui if o), *(self.sortie_dite(t) for t in sorties), *(d for o, d in a_lui if not o),
                  *(f"Il s’est corrigé : {c}." for c in corriges), *(["Il a retenu : " + " ".join(appris)] * bool(appris)),
@@ -501,6 +573,22 @@ class LiberteTab(QWidget):
         if self.reglages is not None and self.reglages.isVisible():
             self.reglages.montrer_cerveau()     # la vitesse vient d'être mesurée
         self.afficher_fil()
+
+    def fait_dit(self, f):
+        """Ce que l'écran dit d'une chose qu'il vient de faire : dans son dossier, son atelier ou son espace d'essai."""
+        if f["fait"] != "coder":
+            return self.A_LUI[f["fait"]].format(nom=f["nom"])
+        return self.code_dit(f["nom"], f.get("reussi"), f.get("exercice"))
+
+    @staticmethod
+    def code_dit(nom, reussi, exercice=""):
+        """Un programme qu'il vient d'essayer : sa réponse à un exercice de son cours, ou un programme à lui."""
+        if exercice and exercice == nom:
+            return (f"Il a réussi l’exercice « {nom} » de son cours de code." if reussi else
+                    f"Il a essayé l’exercice « {nom} » de son cours de code : ce n’est pas encore juste.")
+        return (f"Il a essayé un programme à lui dans son espace d’essai : « {nom} »."
+                + (f" Il réussit au passage l’exercice « {exercice} » de son cours." if exercice else
+                   "" if reussi else " Il s’est arrêté sur une erreur, qu’il peut lire et corriger."))
 
     def sortie_dite(self, trace):
         """Ce que l'écran dit d'une de ses sorties : une recherche, une page lue, un logiciel ouvert.
@@ -530,6 +618,12 @@ class LiberteTab(QWidget):
             if c.get("fait") in lib.atelier.DESCRIPTIONS:       # une mélodie ou une scène, faite seul
                 self.vers_l_etabli(1)
                 self.recit.setText(self.A_LUI[c["fait"]].format(nom=c["titre"]))
+                return
+            if c.get("fait") in ("coder", "exercice"):      # son moment de code : son espace d'essai l'a lancé
+                self.jardin.aller_vers(c["lieu"])
+                self.recit.setText(f"Près {LIEUX[c['lieu']][2]}, son moment de code. " + (
+                    f"{c['titre']} : " + ("réussi." if c.get("reussi") else "pas encore juste.")
+                    if c["fait"] == "exercice" else self.code_dit(c["titre"], c.get("reussi"))))
                 return
             if c["activite"] == "ranger":       # le dossier qu'il a créé lui-même : son coffre, dans le jardin
                 self.jardin.aller_vers("coffre")
@@ -649,7 +743,7 @@ class LiberteTab(QWidget):
         for m in messages:
             lui = m["qui"] == "moi"
             nom = "Liberté" if lui else m["qui"]
-            texte = html.escape(m["txt"]).replace("\n", "<br>")
+            texte = en_html(m["txt"]) if lui else en_lignes(m["txt"])
             pensee = ""
             if lui and self.voir.isChecked():
                 lignes = [*(m.get("etapes") or []), *(["Il s’est dit : " + m["pensee"]] if m.get("pensee") else [])]
@@ -670,8 +764,7 @@ class LiberteTab(QWidget):
         def quand(t):
             return f"<span style='color:{style.TEXT_MUTED}'>{datetime.fromtimestamp(t):%d/%m} à {datetime.fromtimestamp(t):%H:%M}</span><br>"
 
-        def propre(t):
-            return html.escape(str(t)).replace("\n", "<br>")
+        propre = en_lignes
         if page == 0:
             self.journal.setHtml("".join(f"<p>{quand(j['t'])}{lib.GENRES.get(j['genre'], '')}{propre(j['txt'])}</p>"
                                          for j in reversed(e["journal"][-100:])))
@@ -751,12 +844,13 @@ class LiberteTab(QWidget):
                                              "demandez-le-lui, ou laissez-le y venir seul.")
                           + "</p>" + "".join(oeuvre(o) for o in oeuvres[:5])
                           + f"<p style='color:{style.TEXT_MUTED}'>Il écrit des notes ou des formes, et son programme "
-                            "en fait les fichiers : il n’écrit aucun programme et ne pilote aucun logiciel. Tout est "
+                            "en fait les fichiers : il ne pilote aucun logiciel. Tout est "
                             f"dans son dossier, sous-dossier « {propre(atelier.racine().name)} » : une mélodie est "
                             "un fichier .mid à glisser dans FL Studio, une scène est un projet Godot (Importer, "
                             "fichier project.godot). Si vous lui prêtez ces logiciels ou Blender, il peut vous "
                             "proposer d’y ouvrir une œuvre. Il n’entend pas et ne voit pas ce qu’il crée : "
                             "dites-lui ce que cela donne.</p>")
+            envie += self.son_code(quand, propre)
             # Internet et les logiciels prêtés : ce qui lui est ouvert, et ses dernières demandes avec la réponse.
             pretes, en_ligne = dehors.logiciels(), dehors.internet_ouvert()
             if en_ligne or pretes or e["sorties"]:
@@ -819,6 +913,24 @@ class LiberteTab(QWidget):
                 f"<p>Né le {datetime.fromtimestamp(e['ne']):%d/%m/%Y}, {e['nuits']} nuit(s). "
                 f"Cerveau : {propre(cerveau['nom'])} ({propre(cerveau['modele'])}). "
                 f"Façon de réfléchir : {propre(facon['nom'].lower())}.{vitesse}</p>")
+
+    def son_code(self, quand, propre):
+        """La partie « Son cours de code » de l'onglet Lui : où il en est, et ses derniers programmes à lui."""
+        if not self.esprit.peut_coder():
+            return (f"<h3>Son cours de code</h3><p style='color:{style.TEXT_MUTED}'>Son espace d’essai est fermé : il "
+                    "ne lance aucun programme et son cours de code attend. Vous pouvez le rouvrir dans les réglages.</p>")
+        siens = self.esprit.programmes
+
+        def programme(p):
+            return (f"<p>{quand(p['t'])}<b>Programme « {propre(p['titre'])} »</b></p>"
+                    f"<p style='white-space:pre-wrap; font-family:monospace'>{html.escape(siens.relire(p, 320))}</p>")
+        return ("<h3>Son cours de code</h3><p>" + propre(lib.cours.resume(dict(self.esprit.e["cours"]))) + "</p>"
+                + "".join(programme(p) for p in siens.liste()[:3])
+                + f"<p style='color:{style.TEXT_MUTED}'>Il écrit de petits programmes en Python et les lance dans son "
+                  "espace d’essai : un petit Python à part, qui ne sait que calculer et afficher, sans fichiers, sans "
+                  "Internet et sans accès à ce PC. Il voit ses erreurs et se corrige. Ses programmes sont gardés "
+                  "comme des textes dans son atelier, dossier « programmes » : ce PC ne les lance jamais. Ce cours "
+                  "ne change pas son modèle : il lui donne de l’entraînement, une méthode et des souvenirs.</p>")
 
     def effacer(self):
         item = self.souvenirs.currentItem()

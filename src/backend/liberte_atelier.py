@@ -1,10 +1,12 @@
 """Son atelier : ce que Liberté écrit en notes ou en formes devient un vrai fichier pour les logiciels de Tibo.
 
-Il ne pilote aucun logiciel et n'écrit aucun programme. Il décrit une mélodie (liberte_musique.py) ou une scène en
-3D (liberte_scene.py). Ce fichier range l'œuvre dans le sous-dossier « atelier » de son dossier, et prépare ce
-qu'il faut donner au logiciel prêté par Tibo pour l'ouvrir : le fichier de notes pour un logiciel de musique, le
+Il ne pilote aucun logiciel, et une œuvre n'est pas un programme. Il décrit une mélodie (liberte_musique.py) ou une
+scène en 3D (liberte_scene.py). Ce fichier range l'œuvre dans le sous-dossier « atelier » de son dossier, et prépare
+ce qu'il faut donner au logiciel prêté par Tibo pour l'ouvrir : le fichier de notes pour un logiciel de musique, le
 projet pour Godot, et pour Blender le script liberte_blender.py, écrit par Claude. De ce que Liberté écrit, rien
-n'est jamais exécuté, et un logiciel ne s'ouvre que si Tibo dit oui.
+n'est jamais exécuté par l'ordinateur, et un logiciel ne s'ouvre que si Tibo dit oui. Les programmes de son cours
+de code (liberte_cours.py) sont gardés ici comme des textes, à part : ce ne sont pas des œuvres, aucun logiciel ne
+les reçoit, et ils ne tournent que dans son espace d'essai (liberte_essai.py).
 """
 import os
 import re
@@ -91,8 +93,8 @@ GENRES = {
 }
 A_LIRE = """Ce dossier est l'atelier de Liberté.
 
-Liberté n'écrit ici ni fichier ni programme : il décrit une mélodie avec des notes, ou une scène avec des formes,
-et c'est son programme qui fabrique les fichiers. Vous pouvez tout ouvrir, copier, retoucher ou effacer.
+Liberté ne fabrique ici aucun fichier lui-même : il décrit une mélodie avec des notes, ou une scène avec des
+formes, et c'est son programme qui fabrique les fichiers. Vous pouvez tout ouvrir, copier, retoucher ou effacer.
 
 musique : chaque mélodie est un fichier MIDI (.mid), avec à côté les notes telles qu'il les a écrites (.txt).
 Pour l'écouter dans FL Studio : glissez le .mid dans la fenêtre, ou menu File > Import > MIDI file.
@@ -101,6 +103,9 @@ scenes : chaque scène a son dossier. « formes.txt » est ce qu'il a écrit.
 Godot : dans la liste des projets, Importer, puis choisissez le fichier « project.godot » de la scène.
 Blender : prêtez Blender à Liberté (Réglages, Internet et logiciels) et demandez-lui d'y ouvrir sa scène : son
 programme la rebâtit dans Blender et l'enregistre ici, en .blend.
+
+programmes : les petits programmes qu'il écrit pour son cours de code, gardés comme des textes (.txt). Votre
+ordinateur ne les lance jamais et aucun logiciel prêté ne les reçoit : le mot rangé dans ce dossier l'explique.
 
 (Ce fichier-ci est écrit par son programme : il ne le voit pas.)
 """

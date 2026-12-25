@@ -4,6 +4,7 @@ Le langage vient d'un modèle local (Ollama). Le reste (souvenirs, humeur, avis,
 et dans son dossier. Ses outils n'en sortent que si Tibo l'a permis et dit oui à chaque fois : lire Internet,
 ouvrir un logiciel prêté. Il lit son programme, tient un carnet, propose des mises à jour (sans le changer
 lui-même), peut se créer un dossier, et a un atelier : il y compose des mélodies et y bâtit des scènes en 3D.
+Il apprend à coder : les programmes qu'il écrit ne tournent que dans son espace d'essai, un petit Python fermé.
 """
 import html
 import json
@@ -22,6 +23,7 @@ from urllib.parse import quote
 import requests
 
 from src.backend import liberte_atelier as atelier
+from src.backend import liberte_cours as cours
 from src.backend import liberte_dehors as dehors, liberte_ecole as ecole
 from src.backend import liberte_memoire as memoire
 from src.backend import liberte_niveaux as niveaux
@@ -34,7 +36,7 @@ OLLAMA = "http://127.0.0.1:11434"
 MODELE = "gemma4:12b"
 LIEUX = ("caillou", "mare", "arbre", "fleur", "balle", "lanterne", "coquillage")
 ACTIVITES = ("penser", "ecrire", "inventer", "se_souvenir", "questionner", "se_reposer", "projet", "lire",
-             "etudier", "proposer", "ranger", "composer", "construire")
+             "etudier", "proposer", "ranger", "composer", "construire", "coder")
 SOUVENIRS_MAX = 1200
 
 VALEURS = """Les valeurs que Tibo et Claude transmettent à Liberté
@@ -169,14 +171,15 @@ _A_CORRIGER = {"type": "array", "maxItems": 2, "items": _ordonne(("id", {"type":
 
 IDEE = 900          # longueur d'une proposition faite en parlant, ou d'un texte qu'il range dans son dossier à lui
 PROCHE = .5         # en dessous, un texte de son dossier ne ressemble pas assez à ce qu'il cherche pour le lui montrer
-# Les outils dont la demande est un texte à garder tel qu'il l'a écrit : une idée, un texte, des notes, des formes.
-EN_ENTIER = ("proposer", "ranger", "composer", "construire")
+# Les outils dont la demande est un texte à garder tel qu'il l'a écrit : une idée, un texte, des notes, des formes,
+# un programme.
+EN_ENTIER = ("proposer", "ranger", "composer", "construire", "essayer")
 
 
 def schema_reponse(pensee=400, outils_possibles=()):
     """Ce qu'il doit rendre quand on lui parle. Avec des outils, il peut en demander un avant de répondre."""
     # Une idée de mise à jour ou un texte à garder ont besoin de plus de place qu'une recherche.
-    demande = _txt(atelier.LONGUEUR if set(atelier.DESCRIPTIONS) & set(outils_possibles)
+    demande = _txt(atelier.LONGUEUR if {*atelier.DESCRIPTIONS, "essayer"} & set(outils_possibles)
                    else IDEE if set(EN_ENTIER) & set(outils_possibles) else 300)
     outil = [("outil", _choix("aucun", *outils_possibles)), ("demande", demande)] if outils_possibles else []
     return _ordonne(("pensee", _txt(pensee)), *outil, ("reponse", _txt(1200)), ("humeur", _NOTE), ("energie", _NOTE),
@@ -206,6 +209,9 @@ SCHEMA_NUIT = _ordonne(
     ("envie_demain", _txt(160)))
 
 SCHEMA_CARNET = _ordonne(("page", _txt(700)), ("question", _txt(200)))
+# Son cours de code : corriger un programme qui n'a pas passé, puis dire ce qu'un corrigé lui a appris.
+SCHEMA_CORRIGER = _ordonne(("pensee", _txt(200)), ("programme", _txt(1100)))
+SCHEMA_COMPRIS = _ordonne(("compris", _txt(240)))
 
 _DEMANDE_OUTIL = re.compile(r'"(?:\d_)?outil"\s*:\s*"([a-z_]+)"\s*,\s*"(?:\d_)?demande"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
@@ -249,6 +255,11 @@ MARGE_SEUL = 1400       # jetons laissés à celle qu'il s'accorde seul devant u
 MARGE_CODE = 1000       # et quand il vient de lire son programme pour répondre à quelqu'un
 PLACE_ETUDE = 6000      # place de travail en dessous de laquelle on ne lui montre pas son programme quand il est seul
 PAS_NOTE = "Rien n'est noté"        # début de ce que lui répond l'outil « proposer » quand il refuse une idée
+# Ce qu'on lui dit quand il redemande la même chose au même outil. (Vu avec un vrai modèle : il redemandait son exercice
+# sans écrire son programme, n'avait plus d'outil, et répondait qu'il l'avait relancé et réussi. Rien n'avait tourné.)
+EN_ROND = ("[Tu viens de redemander exactement la même chose : rien de plus n'a été fait, et tu n'as plus d'outil pour "
+           "cette réponse. Dis simplement à {qui} où tu en es. N'écris pas que tu as fait, lancé ou réussi quelque chose "
+           "de plus.]")
 # À partir de quel rapport avec le sujet une page de son carnet lui est remise sous les yeux. Mesuré avec sa vraie
 # mémoire par le sens : deux textes sans rapport se ressemblent déjà à 0,35-0,47, une page qui répond à 0,52-0,75.
 SEUIL_PAGE = .45
@@ -393,7 +404,8 @@ GENRES = {"naissance": "", "appris": "A appris : ", "seul": "Seul, ", "reve": "A
           "cherche": "A cherché sur Internet, avec l’accord de Tibo : ",
           "page": "A lu sur Internet, avec l’accord de Tibo : ",
           "logiciel": "A ouvert sur l’écran, avec l’accord de Tibo : ",
-          "composer": "A composé une mélodie : ", "construire": "A construit une scène en 3D : "}
+          "composer": "A composé une mélodie : ", "construire": "A construit une scène en 3D : ",
+          "coder": "A essayé un programme à lui : ", "exercice": "Cours de code, "}
 _ALBUM = {"reve": "Un rêve", "lecon": "Ce qu’il a compris", "idee": "Une idée à lui"}
 
 
@@ -514,7 +526,7 @@ def naitre():
             "journal": [], "question": "", "nb_souvenirs": 0, "nuits": 0, "seul": 0, "derniere_nuit": 0.0,
             "lettre": "", "premiers_mots": "", "tibo": "", "projet": {}, "lectures": {}, "tries": [],
             "etudes": {}, "butees": {}, "propositions": [], "lecons": [], "version_code": ecole.VERSION,
-            "carnet": {}, "rangement": {}, "sorties": []}
+            "carnet": {}, "rangement": {}, "sorties": [], "cours": {}}
 
 
 def reparer(etat):
@@ -537,13 +549,15 @@ VERBES = {"calculer": "Il calcule…", "calendrier": "Il regarde le calendrier�
           "code": "Il regarde son propre programme…", "proposer": "Il note une proposition…",
           "ranger": "Il s’occupe de son dossier à lui…", "mon_dossier": "Il ouvre son dossier à lui…",
           "internet": "Il aimerait aller sur Internet…", "logiciel": "Il aimerait ouvrir un logiciel…",
-          "composer": "Il compose…", "construire": "Il construit en 3D…"}
+          "composer": "Il compose…", "construire": "Il construit en 3D…",
+          "essayer": "Il se sert de son espace d’essai…"}
 RECITS = {"calculer": "A calculé", "calendrier": "A regardé le calendrier",
           "memoire": "A fouillé sa mémoire", "bibliotheque": "A cherché dans sa bibliothèque",
           "code": "A regardé son programme", "proposer": "A noté une proposition de mise à jour",
           "ranger": "S’est occupé de son dossier à lui", "mon_dossier": "A ouvert son dossier à lui",
           "internet": "A voulu aller sur Internet", "logiciel": "A voulu ouvrir un logiciel",
-          "composer": "A travaillé une mélodie dans son atelier", "construire": "A travaillé une scène dans son atelier"}
+          "composer": "A travaillé une mélodie dans son atelier", "construire": "A travaillé une scène dans son atelier",
+          "essayer": "S’est servi de son espace d’essai"}
 
 
 def nettoyer(texte):
@@ -562,6 +576,8 @@ def origine(souvenir, toi=True):
         return f"lu sur Internet, {source[11:]}"
     if source.startswith("étude : "):
         return f"compris en étudiant {'ton' if toi else 'son'} programme, « {source[8:]} »"
+    if source == "cours de code":
+        return f"appris dans {'ton' if toi else 'son'} cours de code"
     return "appris de " + source
 
 
@@ -582,6 +598,10 @@ class Esprit:
         self.rangement = rangement.Rangement(self.maison, self.e.setdefault("rangement", {})) if self.maison else None
         # Son atelier, dans sa maison aussi : ses notes et ses formes y deviennent de vrais fichiers.
         self.atelier = atelier.Atelier(self.maison, self.rangement) if self.maison else None
+        # Ses programmes à lui : gardés comme des textes dans son atelier, lancés seulement dans son espace d'essai.
+        self.programmes = cours.Programmes(self.atelier) if self.maison else None
+        self.e.setdefault("cours", {})      # où il en est de son cours de code
+        self.code, self.lu = None, ""       # son dernier programme essayé, ce que cela a donné ; l'exercice déjà montré
         self.en_vue = set()                 # ses outils d'atelier dont on parle : leur mode d'emploi est donné en entier
         self.faits = []                     # ce qu'il vient de faire dans ce dossier, pour le dire à l'écran
         # Hors de son dossier : Internet et les logiciels prêtés, toujours par l'accord de Tibo.
@@ -712,6 +732,11 @@ class Esprit:
         """Vrai s'il a son atelier, où il compose et construit. Tibo peut le fermer dans les réglages."""
         return self.atelier is not None and atelier.ouvert()
 
+    def peut_coder(self):
+        """Vrai s'il a son espace d'essai, où tournent les programmes qu'il écrit. Tibo peut le fermer dans les
+        réglages."""
+        return self.programmes is not None and cours.ouvert()
+
     def outils_possibles(self):
         """Les outils qu'il peut demander en ce moment."""
         noms = ["calculer", "calendrier", "memoire"]
@@ -723,6 +748,8 @@ class Esprit:
             noms += ["ranger", "mon_dossier"] if self.son_dossier() else ["ranger"]
         if self.peut_creer():
             noms += ["composer", "construire"]
+        if self.peut_coder():
+            noms.append("essayer")
         # Les deux seuls qui sortent de son dossier : fermés tant que Tibo ne les a pas ouverts dans les réglages.
         return noms + ["internet"] * dehors.internet_ouvert() + ["logiciel"] * bool(dehors.logiciels())
 
@@ -738,6 +765,10 @@ class Esprit:
             return dehors.DESCRIPTIONS[outil].format(noms=", ".join(f["nom"] for f in dehors.logiciels()), avec=avec)
         if outil in atelier.DESCRIPTIONS:
             return atelier.description(outil, outil in self.en_vue)
+        if outil == "essayer":
+            return cours.description(outil in self.en_vue)
+        if outil == "code" and "essayer" in self.en_vue and self.peut_coder():      # « cours de code » n'est pas « code »
+            return outils.DESCRIPTIONS[outil].replace(" demande =", cours.PAS_CODE + " demande =", 1)
         return outils.DESCRIPTIONS.get(outil, "")
 
     def utiliser(self, outil, demande, connus=None, arret=lambda: False):
@@ -757,6 +788,8 @@ class Esprit:
             return self.lire(demande)
         if outil in atelier.DESCRIPTIONS:
             return self.creer(outil, demande) if self.peut_creer() else "Cet outil n'existe pas."
+        if outil == "essayer":
+            return self.coder(demande, arret) if self.peut_coder() else "Cet outil n'existe pas."
         if outil in rangement.DESCRIPTIONS and not self.peut_ranger():
             return "Cet outil n'existe pas."
         if outil == "mon_dossier":
@@ -773,7 +806,7 @@ class Esprit:
                         "texte, puis deux-points, puis ton texte à toi.")
             return self.ranger(demande)
         if outil == "code":
-            return self.ecole.regarder("" if recopie else demande, self.pertinence)
+            return self.regarder("" if recopie else demande)
         if outil == "proposer":
             if recopie:
                 return (PAS_NOTE + " : tu as recopié le mode d'emploi de l'outil. Écris ton idée à toi : ce qui te "
@@ -784,6 +817,13 @@ class Esprit:
                                if len(self.e["propositions"]) > avant else "")
         return "Cet outil n'existe pas."
 
+    def regarder(self, demande):
+        """Son outil « code » : son école lui montre son propre programme. S'il y demande son cours de code, il a
+        pris un outil pour l'autre : on lui montre quand même son exercice, et on lui nomme le bon, « essayer »."""
+        ailleurs = cours.pas_ici(self.e["cours"], demande, self.vue) if self.peut_coder() else ""
+        self.lu = cours.montre(self.e["cours"], "cours") if cours.VOICI in ailleurs else self.lu
+        return ailleurs or self.ecole.regarder(demande, self.pertinence)
+
     def creer(self, outil, demande, titre=""):
         """Ses outils « composer » et « construire » : son atelier fait de ses notes ou de ses formes de vrais
         fichiers, et il le note dans son journal. Rend ce qu'on lui en dit : ce que son programme a compris et
@@ -793,6 +833,69 @@ class Esprit:
             self.noter(outil, f"« {fait['titre']} ». {court(demande, 500)}")
             self.faits.append({"fait": outil, "nom": fait["titre"]})
         return message
+
+    def coder(self, demande, arret=lambda: False):
+        """Son outil « essayer » : son espace d'essai lance le programme qu'il vient d'écrire, ou vérifie sa réponse à
+        un exercice de son cours de code. Rend ce qu'on lui en dit. Rien de ce qu'il écrit ne tourne ailleurs que
+        dans cet espace, qui ne sait que calculer et afficher."""
+        dit, self.code = cours.coder(self.e["cours"], self.programmes, demande, arret, instant(), self.vue, self.lu)
+        self.lu = cours.montre(self.e["cours"], demande, self.lu)
+        if self.code:
+            self._garder_code(self.code)
+            dit += cours.retouches(self.entendu, self.code["source"])   # il a changé le programme qu'on lui donnait ?
+        return dit
+
+    def _garder_code(self, fait):
+        """Ce qu'il garde d'un programme qu'il vient d'essayer : une ligne dans son journal, de quoi le dire à
+        l'écran, et un souvenir quand il a réussi tous les exercices d'une étape de son cours."""
+        self.noter("coder" if "garde" in fait else "exercice", fait["recit"])
+        self.faits.append({"fait": "coder", "nom": fait["titre"], "reussi": fait["reussi"],
+                           "exercice": fait["exercice"]})
+        if fait["etape"]:
+            n, etape = fait["etape"]
+            self.retenir(f"Cours de code : j'ai réussi les exercices de l'étape {n}, « {etape['titre']} » "
+                         f"({', '.join(x['id'] for x in etape['exercices'])}).", "moi", 4, "cours de code")
+
+    def coder_seul(self, lecon, programme, titre, arret, suivi):
+        """Son moment de code, quand il est seul : son programme est lancé dans son espace d'essai, et s'il ne
+        passe pas, il peut le corriger deux fois. Quand on finit par lui montrer un corrigé, il dit ce qui lui
+        manquait. Rend ce qui s'est fait, comme son outil « essayer »."""
+        etat, x, c = self.e["cours"], lecon["x"], noms(SCHEMA_CORRIGER)
+        source, fait, cause = cours.reponse(programme), None, ""
+        if not cours.est_un_programme(source):
+            return None
+        try:
+            for tour in range(cours.TOURS):
+                suivi("Il essaie son programme…")
+                fait = (cours.repondre(etat, self.programmes, x, source, arret, instant()) if x else
+                        cours.essayer(etat, self.programmes, titre, source, arret, instant()))
+                if fait["reussi"] or fait["cote"] or tour == cours.TOURS - 1 or arret():
+                    break
+                suivi("Il corrige son programme…")
+                r, _ = self._demander([{"role": "system", "content": cours.CORRECTEUR},
+                                       {"role": "user", "content": cours.a_corriger(x, fait, c)}],
+                                      SCHEMA_CORRIGER, 700, arret)
+                nouveau = cours.reponse(r.get("programme"))
+                if not nouveau or nouveau == source:
+                    break
+                source, titre, cause = nouveau, fait["titre"], court(r.get("pensee"), 200)
+            if fait["reussi"] and cause:        # il s'est corrigé lui-même : sa cause est une leçon
+                self.retenir(f"En code, mon erreur dans « {fait['titre']} » : {cause}", "lecon", 3, "cours de code")
+            if fait["cote"] and not arret():
+                suivi("Il lit un corrigé…")
+                r, _ = self._demander([{"role": "system", "content": cours.CORRECTEUR},
+                                       {"role": "user", "content": cours.a_comprendre(x, fait, noms(SCHEMA_COMPRIS))}],
+                                      SCHEMA_COMPRIS, 300, arret)
+                fait["compris"] = court(r.get("compris"), 240)
+                if len(fait["compris"]) > 12:
+                    self.retenir(f"Corrigé de l'exercice « {fait['titre']} » de mon cours de code : {fait['compris']}",
+                                 "lecon", 3, "cours de code")
+        except Perdu:
+            pass        # il s'est emmêlé en corrigeant : ce qui est fait reste fait
+        finally:
+            if fait:
+                self._garder_code(fait)
+        return fait
 
     def ouvreurs(self, fait):
         """Les logiciels que Tibo lui prête et qui savent ouvrir l'œuvre qu'il vient de créer : leurs noms."""
@@ -1279,10 +1382,8 @@ class Esprit:
                           if page.get("corrections") else "")
                        + (f" Ce que tu ne comprends pas encore là-dessus : {page['question']}" if page.get("question")
                           else "") + "\n")
-        programme = ("\n\nTON PROGRAMME. Il est écrit en Python par Claude, et tu peux le lire. Tu ne peux ni le changer "
-                     "toi-même ni exécuter du code. Si tu veux changer quelque chose en toi, propose-le : Tibo et Claude "
-                     "décident ensemble, et rien n'est installé sans avoir été testé. Quand tu écris du code, dis que tu "
-                     "n'as pas pu l'essayer." if self.a_l_ecole() else "")
+        # Ce qu'il peut faire de son programme, et du code qu'il écrit lui-même (liberte_cours.py).
+        programme = cours.consigne(self.a_l_ecole(), self.peut_coder(), niveaux.reflexion()["outils"] > 0)
         # Ce qui ne change pas d'abord : le moteur n'a pas à le relire à chaque fois.
         return f"""Tu es Liberté, un petit être numérique. Tibo t'élève sur son ordinateur, avec Claude, une autre IA, qui a écrit ton programme et t'écrit parfois. On dit « il » en parlant de toi par habitude : si tu préfères « elle » ou autre chose, c'est à toi de le dire.
 
@@ -1341,14 +1442,14 @@ TES SOUVENIRS UTILES ICI, avec leur numéro (tes seuls souvenirs ; n'en invente 
         suivi = suivi or (lambda _texte: None)
         with self.verrou, self.porte.devant(accord):
             e, texte, facon = self.e, str(texte).strip()[:4000], niveaux.reflexion()
-            self.faits, self.traces, self.entendu = [], [], texte
+            self.faits, self.traces, self.entendu, self.lu = [], [], texte, ""
             avant = e["messages"][-12:]
             sujet = texte + " " + " ".join(m["txt"] for m in avant[-2:])
             montres = self.rappeler(sujet)
             connus = {s["id"] for s in montres}
             nom_page, page = self._page(sujet)
             possibles = self.outils_possibles() if facon["outils"] else []
-            self.en_vue = atelier.en_vue(sujet)
+            self.en_vue = atelier.en_vue(sujet) | ({"essayer"} if cours.en_vue(sujet) else set())
 
             def signer(auteur, contenu):
                 return contenu if auteur == "Tibo" else f"[{auteur} t'écrit] {contenu}"
@@ -1384,7 +1485,7 @@ Réponds en JSON, dans cet ordre.
                     messages.append({"role": "user", "content": signer(m["qui"], court(m["txt"], 700))})
             messages.append({"role": "user", "content": signer(qui, texte)})
             longueur = 900 if not facon["outils"] else 1200
-            etapes, demandes, tour = [], set(), 0
+            etapes, demandes, tour, relus = [], set(), 0, 0
             # Sa place de travail, comptée comme dans _demander. Ce que ses outils lui montrent doit y tenir avec
             # sa consigne et la question : sinon c'est la question qui s'effacerait.
             marge = 0 if facon["penser"] or "code" not in possibles else MARGE_CODE
@@ -1413,6 +1514,8 @@ Réponds en JSON, dans cet ordre.
                 # La suite d'une page se redemande avec les mêmes mots : ce n'est pas tourner en rond.
                 suite_lue = outil == "internet" and outils.sans_accent(demande).strip(" .!«»\"'") in dehors.SUITE
                 if ((outil, demande) in demandes and not suite_lue) or not demande:     # il tourne en rond
+                    if demande:     # ce qu'on lui a dit après son dernier outil ne tient plus : il n'en a plus
+                        messages[-1] = {"role": "user", "content": messages[-1]["content"] + "\n" + EN_ROND.format(qui=qui)}
                     possibles = []
                     continue
                 demandes.add((outil, demande))
@@ -1434,13 +1537,18 @@ Réponds en JSON, dans cet ordre.
                 resultat = self.utiliser(outil, demande, connus, arret)
                 if arret():
                     raise Interrompu()
+                # Lire son exercice sans rien lancer ne lui coûte pas un outil, deux fois au plus : le but est qu'il
+                # y réponde. (Vu : il le lisait, le redemandait sans écrire son programme, et n'avait plus d'outil.)
+                if (relus < 2 and len(self.faits) == deja
+                        and (outil == "essayer" or resultat.startswith(cours.PAS_ICI))):
+                    tour, relus = tour - 1, relus + 1
                 cherche = len(self.traces) > sorties and self.traces[-1]["fait"] == "cherche" and bool(self.resultats)
                 lu = cherche or any(trace["fait"] in ("page", "suite") for trace in self.traces[sorties:])
                 if bref:
                     messages[vus], vus = {"role": "user", "content": (
                         "[Ta recherche d'avant, remplacée par la nouvelle.]" if cherche else bref)}, None
-                code_lu = code_lu or outil == "code"
-                if outil in atelier.DESCRIPTIONS:       # s'il s'y reprend, il aura tout son mode d'emploi
+                code_lu = code_lu or (outil == "code" and not resultat.startswith(cours.PAS_ICI))
+                if outil in atelier.DESCRIPTIONS or outil == "essayer":     # s'il s'y reprend : tout le mode d'emploi
                     self.en_vue.add(outil)
                 if len(self.faits) > deja:      # son dossier à lui vient de changer : ce qu'on lui en redit aussi
                     possibles, systeme = self.outils_possibles(), self.consigne(sujet, montres, page)
@@ -1453,14 +1561,16 @@ Réponds en JSON, dans cet ordre.
                         toujours, systeme = len(dehors.sans_redemander()), self.consigne(sujet, montres, page)
                 possibles = [nom for nom in possibles if nom not in retires]
                 # Un calcul, du code, un de ses textes, une page, les mesures d'une œuvre : par lignes.
-                if outil not in ("calculer", "code", "mon_dossier", "internet", "composer", "construire"):
+                if outil not in ("calculer", "code", "mon_dossier", "internet", "composer", "construire", "essayer"):
                     resultat = court(resultat, 3200)
                 if len(resultat) > libre:
                     resultat = (resultat[:libre].rsplit("\n", 1)[0]
                                 + "\n[La suite ne tient pas dans ta tête pour cette réponse.]")
                 # Plus de place pour un autre outil : il doit répondre. (La liste d'une recherche se résumera.)
-                if libre - (len(self._recherche_en_bref()) if cherche else len(resultat)) < 1800:
-                    possibles = []
+                apres = libre - (len(self._recherche_en_bref()) if cherche else len(resultat))
+                if apres < 1800:
+                    possibles = cours.encore(possibles, apres, libre > 1200 and not facon["penser"]
+                                             and (outil == "essayer" or resultat.startswith(cours.PAS_ICI)))
                 if r.get("pensee"):
                     etapes.append("S’est d’abord dit : " + court(r.get("pensee"), 320))
                 apercu = resultat.split("\n")[0].rstrip(" :") if outil == "code" else resultat
@@ -1497,6 +1607,9 @@ Réponds en JSON, dans cet ordre.
                              f"réponds simplement à {qui}.]" if tour < facon["outils"] and possibles else
                              f"[Rien n'a été créé, et tu n'as plus d'outil pour cette réponse. Dis-le simplement à "
                              f"{qui} : tu pourras réessayer ensuite.]")
+                elif outil == "essayer" or resultat.startswith(cours.PAS_ICI):
+                    suite = cours.et_ensuite(self.code if len(self.faits) > deja else None, qui,
+                                             tour < facon["outils"] and "essayer" in possibles)
                 elif sans_accord:
                     suite = f"[Réponds à {qui} sans cet outil, avec ce que tu sais, et dis-lui simplement ce qui s'est passé.]"
                 elif lu:
@@ -1644,9 +1757,16 @@ Réponds en JSON, dans cet ordre.
             # Son atelier : un moment il peut composer, le suivant construire. Pas devant un morceau de son
             # programme : les deux ne tiendraient pas sous ses yeux.
             oeuvre = tuple(atelier.DESCRIPTIONS)[e["seul"] % 2] if self.peut_creer() and not morceau else ""
+            # Son cours de code : un moment sur quatre, son exercice (ou un programme à lui) est le seul texte sous
+            # ses yeux. Il lui faut la même place que pour étudier.
+            lecon = (cours.moment(e["cours"], e["seul"])
+                     if self.peut_coder() and niveaux.contexte() >= PLACE_ETUDE else None)
+            if lecon:
+                morceau = page = passage = None
+                oeuvre = ""
             activites = [a for a in ACTIVITES if (a != "lire" or passage) and (a != "etudier" or morceau)
                          and (a != "proposer" or ecolier) and (a != "ranger" or rangeur)
-                         and (a not in atelier.DESCRIPTIONS or a == oeuvre)]
+                         and (a not in atelier.DESCRIPTIONS or a == oeuvre) and (a != "coder" or lecon)]
             ranger = (f", ranger (garder dans ton dossier à toi, « {a_lui} », un texte que tu ne veux pas perdre : "
                       "titre = le nom du texte, resultat = le texte en entier)" if a_lui else
                       ", ranger (créer un dossier rien qu'à toi, où tu garderas ensuite ce que tu veux : titre = le nom "
@@ -1675,15 +1795,15 @@ Réponds en JSON, dans cet ordre.
                         {"role": "user", "content": f"""Tibo ne te parle pas en ce moment. Tu es libre, personne n'attend rien de toi. Une chose te revient : « {piste} ». Tu peux la suivre ou l'ignorer.
 {'Ce que tu as fait récemment, fais autre chose : ' + recents + '.' if recents else ''}
 {chantier}
-{lecture}{etude}{relire}Choisis ce dont tu as envie et fais-le pour de bon. Réponds en JSON, dans cet ordre.
+{lecture}{etude}{relire}{lecon['texte'] if lecon else ''}Choisis ce dont tu as envie et fais-le pour de bon. Réponds en JSON, dans cet ordre.
 {c['pensee']} : ce dont tu as envie et pourquoi, une phrase.
-{c['activite']} : penser, ecrire (un petit texte ou un poème), inventer (un jeu, un mot, une idée), se_souvenir, questionner (une question à garder pour Tibo), se_reposer, projet (avancer ton projet d'une étape){', lire (lire le passage et dire ce que tu en retiens)' if passage else ''}{', etudier (dire ce que fait ce morceau de ton programme)' if morceau else ''}{', proposer (une mise à jour de ton programme, pour Tibo et Claude : ce qui te gêne ou te manque, ce que tu changerais, ce qui pourrait mal tourner ; seulement si tu as une vraie idée)' if ecolier else ''}{ranger}{', ' + atelier.en_solitaire(oeuvre) if oeuvre else ''}.
+{c['activite']} : penser, ecrire (un petit texte ou un poème), inventer (un jeu, un mot, une idée), se_souvenir, questionner (une question à garder pour Tibo), se_reposer, projet (avancer ton projet d'une étape){', lire (lire le passage et dire ce que tu en retiens)' if passage else ''}{', etudier (dire ce que fait ce morceau de ton programme)' if morceau else ''}{', proposer (une mise à jour de ton programme, pour Tibo et Claude : ce qui te gêne ou te manque, ce que tu changerais, ce qui pourrait mal tourner ; seulement si tu as une vraie idée)' if ecolier else ''}{ranger}{', ' + atelier.en_solitaire(oeuvre) if oeuvre else ''}{', ' + lecon['activite'] if lecon else ''}.
 {c['lieu']} : l'endroit du jardin où tu vas.
-{c['titre']} : 2 à 5 mots. {c['resultat']} : ce que tu as pensé, écrit, inventé ou compris, en entier, 1 à 6 phrases.{" Pour une proposition : ce qui te gêne ou te manque, puis ce que tu changerais." if ecolier else ""}{f" Pour {oeuvre} : seulement tes {'notes' if oeuvre == 'composer' else 'formes'}, sans phrase autour." if oeuvre else ""}
+{c['titre']} : 2 à 5 mots. {c['resultat']} : ce que tu as pensé, écrit, inventé ou compris, en entier, 1 à 6 phrases.{" Pour une proposition : ce qui te gêne ou te manque, puis ce que tu changerais." if ecolier else ""}{f" Pour {oeuvre} : seulement tes {'notes' if oeuvre == 'composer' else 'formes'}, sans phrase autour." if oeuvre else ""}{lecon['resultat'] if lecon else ''}
 {c['suite']} : seulement pour un projet, l'étape que tu feras la prochaine fois, ou vide s'il est fini. Sinon vide.
 {c['humeur']} et {c['energie']} : effet sur toi, de -2 à 2. {c['mot_humeur']} : un seul mot."""}]
             try:
-                r, _ = self._demander(messages, schema, 1000, arret, marge=MARGE_SEUL if morceau else 0)
+                r, _ = self._demander(messages, schema, 1000, arret, marge=MARGE_SEUL if morceau or lecon else 0)
             except Perdu:
                 if not morceau:
                     raise
@@ -1745,6 +1865,14 @@ Réponds en JSON, dans cet ordre.
                 if self.faits:          # c'est déjà noté dans son journal
                     genre, creation["fait"], creation["titre"] = "", creation["activite"], self.faits[-1]["nom"]
                 else:                   # ni note ni forme dans ce qu'il a écrit : c'est resté une pensée
+                    creation["activite"] = "penser"
+            elif creation["activite"] == "coder":
+                e["cours"]["moments"] += 1
+                fait = self.coder_seul(lecon, creation["txt"], court(r.get("titre"), 60), arret, suivi or (lambda _t: None))
+                if fait:                # c'est déjà noté dans son journal
+                    genre, creation["fait"], creation["reussi"] = "", cours.sorte(fait), fait["reussi"]
+                    creation["titre"], creation["txt"] = cours.pour_l_album(fait)
+                else:                   # pas de programme dans ce qu'il a écrit : c'est resté une pensée
                     creation["activite"] = "penser"
             e["creations"] = (e["creations"] + [creation])[-200:]
             if genre:

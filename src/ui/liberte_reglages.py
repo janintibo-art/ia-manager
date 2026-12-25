@@ -41,7 +41,7 @@ class ReglagesLiberte(QDialog):
         self.contenu = QWidget()
         racine = QVBoxLayout(self.contenu)
         racine.setSpacing(8)
-        zone = QScrollArea()
+        self.zone = zone = QScrollArea()
         zone.setWidgetResizable(True)
         zone.setFrameShape(QFrame.Shape.NoFrame)
         zone.setWidget(self.contenu)
@@ -141,6 +141,21 @@ class ReglagesLiberte(QDialog):
         rang.addWidget(self.son_atelier)
         racine.addLayout(rang)
 
+        # Son espace d'essai : ouvert tant que Tibo ne le ferme pas ici. Fermé, il n'a plus ni l'outil ni le cours.
+        titre("Son cours de code et son espace d’essai")
+        self.code_note = note()
+        self.code_case = QCheckBox("Il peut suivre son cours de code et essayer ses programmes")
+        self.code_case.setChecked(lib.cours.ouvert())
+        self.code_case.toggled.connect(self.choisir_code)
+        self.ses_programmes = QPushButton("Ouvrir ses programmes")
+        self.ses_programmes.setToolTip("Les programmes qu’il a écrits, gardés comme des textes : votre PC ne les lance pas")
+        self.ses_programmes.clicked.connect(self.ouvrir_programmes)
+        rang = QHBoxLayout()
+        rang.addWidget(self.code_case)
+        rang.addStretch(1)
+        rang.addWidget(self.ses_programmes)
+        racine.addLayout(rang)
+
         # Hors de son dossier : fermé tant que Tibo n'a pas coché ou prêté, et toujours par son accord ensuite.
         titre("Internet et logiciels")
         self.internet_note = note()
@@ -190,6 +205,7 @@ class ReglagesLiberte(QDialog):
         self.montrer_ecole()
         self.montrer_rangement()
         self.montrer_atelier()
+        self.montrer_code()
         self.montrer_dehors()
 
     # ---------------------------------------------------------------- ce que le PC permet
@@ -231,17 +247,24 @@ class ReglagesLiberte(QDialog):
         self.montrer_ecole()
         self.montrer_rangement()
         self.montrer_atelier()
+        self.montrer_code()
         self.montrer_dehors()
         self.agrandir()
 
     def agrandir(self):
-        """Donne à la fenêtre la hauteur de son contenu, sans dépasser l'écran ni jamais la rétrécir."""
-        ecran = self.screen().availableGeometry().height() - 80 if self.screen() else 900
-        voulue = self.contenu.heightForWidth(max(self.width(), 620))
+        """Donne à la fenêtre la taille de son contenu, sans dépasser l'écran ni jamais la rétrécir. La largeur
+        d'abord : une case à cocher ne se replie pas, et une ligne plus longue que la fenêtre ferait couper à
+        droite tous ses réglages."""
+        self.ensurePolished()
+        self.contenu.layout().activate()        # sinon il répond de mémoire, avec ses mesures d'avant
+        ecran = self.screen().availableGeometry() if self.screen() else None
+        large = self.contenu.minimumSizeHint().width() + self.zone.verticalScrollBar().sizeHint().width() + 4
+        large = max(self.width(), min(large, ecran.width() - 40) if ecran else large)
+        voulue = self.contenu.heightForWidth(max(large, 620))
         voulue = (voulue if voulue > 0 else self.contenu.sizeHint().height()) + self.pied.sizeHint().height() + 12
-        voulue = min(ecran, voulue)
-        if voulue > self.height():
-            self.resize(self.width(), voulue)
+        voulue = max(self.height(), min(ecran.height() - 80 if ecran else 900, voulue))
+        if (large, voulue) != (self.width(), self.height()):
+            self.resize(large, voulue)
 
     # ---------------------------------------------------------------- son cerveau
     def vise(self):
@@ -388,7 +411,7 @@ class ReglagesLiberte(QDialog):
                         f"{idees} {'proposition' if idees < 2 else 'propositions'}." if e else "")
         self.ecole_note.setText(
             "Il lit son propre programme, tient un carnet de ce qu’il en comprend, et écrit ses idées de mise à jour "
-            "dans son dossier. Il ne peut ni changer son code ni en exécuter : c’est vous et Claude qui décidez."
+            "dans son dossier. Il ne peut pas changer son programme lui-même : c’est vous et Claude qui décidez."
             + ou_il_en_est)
         self.propositions.setEnabled((self.maison.chemin / "propositions.txt").exists())
         self.carnet.setEnabled((self.maison.chemin / "carnet.txt").exists())
@@ -437,9 +460,8 @@ class ReglagesLiberte(QDialog):
         self.atelier_note.setText(
             "Il y écrit des notes ou des formes, et son programme en fait de vrais fichiers : une mélodie (fichier "
             ".mid) pour FL Studio ou un autre logiciel de musique, une scène en 3D pour Godot et pour Blender. Il "
-            "n’écrit aucun programme et ne pilote aucun logiciel : il n’entend pas et ne voit pas ce qu’il crée, "
-            "c’est vous qui lui direz ce que cela donne. Prêtez-lui ces logiciels ci-dessous s’il doit pouvoir vous "
-            "proposer d’y ouvrir une œuvre."
+            "ne pilote aucun logiciel : il n’entend pas et ne voit pas ce qu’il crée, c’est vous qui lui direz ce "
+            "que cela donne. Prêtez-lui ces logiciels ci-dessous s’il doit pouvoir vous proposer d’y ouvrir une œuvre."
             + (f" Il a composé {melodies} mélodie{'s' if melodies > 1 else ''} et construit "
                f"{len(oeuvres) - melodies} scène{'s' if len(oeuvres) - melodies > 1 else ''}." if oeuvres else ""))
         self.son_atelier.setEnabled(atelier.existe())
@@ -452,6 +474,39 @@ class ReglagesLiberte(QDialog):
         atelier = self.atelier()
         if atelier.existe():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(atelier.racine())))
+
+    # ---------------------------------------------------------------- son cours de code
+    def programmes(self):
+        """Le dossier de ses programmes s'il existe, et combien il en a écrit à lui : (chemin ou None, nombre)."""
+        siens = lib.cours.Programmes(self.atelier())
+        try:
+            dossier = siens.dossier()
+        except OSError:
+            return None, 0
+        return (dossier, len(siens.liste())) if dossier.is_dir() else (None, 0)
+
+    def montrer_code(self):
+        e = self.etat()
+        dossier, siens = self.programmes()
+        ou_il_en_est = (" " + lib.cours.resume(dict(e.get("cours") or {})).replace("'", "’") if e else "") + (
+            f" Il a aussi gardé {siens} programme{'s' if siens > 1 else ''} à lui." if siens else "")
+        self.code_note.setText(
+            "Son espace d’essai est un petit Python à part, écrit pour lui, qui ne sait que calculer et afficher : il "
+            "n’ouvre aucun fichier, ne va pas sur Internet et ne touche à rien sur votre PC. Liberté y lance les "
+            "programmes qu’il écrit, lit ses erreurs et se corrige. Son cours de code lui donne un exercice à la "
+            "fois et vérifie sa réponse. Ses programmes sont gardés dans son atelier comme des textes : votre PC ne "
+            "les lance jamais. Ce cours ne change pas son modèle : il lui donne de l’entraînement, une méthode et "
+            "des souvenirs." + ou_il_en_est)
+        self.ses_programmes.setEnabled(dossier is not None)
+
+    def choisir_code(self, ouvert):
+        settings.set("liberte_essai", "" if ouvert else "non")
+        self.change.emit(False)
+
+    def ouvrir_programmes(self):
+        dossier, _ = self.programmes()
+        if dossier is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(dossier)))
 
     # ---------------------------------------------------------------- hors de son dossier
     def montrer_dehors(self):
